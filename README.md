@@ -1,0 +1,66 @@
+# Agent Tracks
+
+A lightweight JetBrains IDE plugin (built for GoLand 2026.3+ with JetBrains Air
+and Claude Code GUI) that manages shared AI agent work tracks stored in
+`.agents/tracks/*.md` across **Claude Code**, **Codex**, **Antigravity**, and
+**GitHub Copilot**.
+
+## Why
+
+When alternating work tracks (`Features`, `Fixes`, `Docs`, `Tests`, etc.) across
+multiple AI coding agents, keeping one tab per agent per track quickly explodes
+the editor tab bar. **Agent Tracks** gives you a single Tool Window showing each
+track, its current owner, live activity, and linked git worktrees.
+
+## Features
+
+- **Automatic track discovery:** resolves `.agents/tracks/` in the open project
+  root or its parent directory (for multi-repo workspaces) and reloads on disk
+  changes.
+- **Live `Activity` column:** shows `Waiting` (orange, bold), `Working` (green),
+  `Unread` (blue), `Idle`, and `Closed` by reading live tab state from Claude
+  Code and JetBrains Air.
+- **One-click navigation & handoff:**
+  - Double-click a track to focus its open tab or reopen the linked session.
+  - **Switch Agent** updates the track owner, launches the target agent with
+    `/handoff take <track>`, and renames the Air session tab back to the track
+    title.
+  - **Link to Active Editor Tab** binds any track to the currently focused agent
+    session tab.
+- **Search, archive & customizable columns:** filter by name, owner, status,
+  goal, branch, or `open`/`closed`/`archived`; toggle archived tracks; show/hide
+  columns (persisted across restarts).
+- **Local 1-click self-updater:** reads your configured custom `updatePlugins.xml`
+  repository to install local builds directly from the toolbar.
+
+## Build and test
+
+Requires JDK 21. To compile against a local IDE installation instead of
+downloading one, create a gitignored `local.properties` file:
+
+```properties
+localIdePath=C:/Program Files/JetBrains/GoLand 2025.3
+```
+
+Then run:
+
+```sh
+./gradlew test buildPlugin
+```
+
+On Windows:
+
+```powershell
+.\gradlew.bat test buildPlugin
+```
+
+This produces `build/distributions/agent-tracks-<version>.zip` and
+`build/distributions/updatePlugins.xml`.
+
+## Install
+
+1. **Settings -> Plugins -> Gear icon -> Install Plugin from Disk...** and
+   select `build/distributions/agent-tracks-<version>.zip`.
+2. Optional (for 1-click updates): **Settings -> Plugins -> Gear icon -> Manage
+   Plugin Repositories...** and add
+   `file:///path/to/agent-tracks/build/distributions/updatePlugins.xml`.

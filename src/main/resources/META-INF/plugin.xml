@@ -1,0 +1,19 @@
+<idea-plugin>
+    <id>dev.monaco.agent-tracks</id>
+    <name>Agent Tracks</name>
+    <vendor>Monaco</vendor>
+    <description><![CDATA[
+        Control panel for shared AI agent work tracks stored in <code>.agents/tracks/*.md</code>
+        across Claude Code, Codex, Antigravity and GitHub Copilot.
+    ]]></description>
+
+    <depends>com.intellij.modules.platform</depends>
+
+    <extensions defaultExtensionNs="com.intellij">
+        <toolWindow
+            id="Agent Tracks"
+            anchor="right"
+            icon="/icons/tracks.svg"
+            factoryClass="dev.monaco.agenttracks.TracksToolWindowFactory"/>
+    </extensions>
+</idea-plugin>

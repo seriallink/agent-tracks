@@ -1,0 +1,803 @@
+package dev.monaco.agenttracks
+
+import com.intellij.openapi.actionSystem.ActionGroup
+import com.intellij.openapi.actionSystem.ActionManager
+import com.intellij.openapi.actionSystem.ActionPlaces
+import com.intellij.openapi.actionSystem.ActionUiKind
+import com.intellij.openapi.actionSystem.AnAction
+import com.intellij.openapi.actionSystem.AnActionEvent
+import com.intellij.openapi.actionSystem.impl.SimpleDataContext
+import com.intellij.openapi.application.ApplicationManager
+import com.intellij.openapi.diagnostic.Logger
+import com.intellij.openapi.fileEditor.FileEditorManager
+import com.intellij.openapi.fileEditor.ex.FileEditorManagerEx
+import com.intellij.openapi.ide.CopyPasteManager
+import com.intellij.openapi.project.Project
+import com.intellij.openapi.vfs.LocalFileSystem
+import com.intellij.openapi.vfs.VirtualFile
+import com.intellij.openapi.vfs.VirtualFileManager
+import com.intellij.openapi.wm.ToolWindowManager
+import java.awt.datatransfer.StringSelection
+import java.nio.file.Files
+import java.nio.file.Path
+import javax.swing.Timer
+
+enum class TabActivity {
+    CLOSED,
+    OPEN,
+    WORKING,
+    UNREAD,
+    NEEDS_ACTION,
+}
+
+data class OpenAgentTab(
+    val file: VirtualFile,
+    val title: String,
+    val agent: String,
+    val url: String,
+    val activity: TabActivity = TabActivity.OPEN,
+    val localSessionId: String = "",
+)
+
+object TabNavigator {
+    private val LOG = Logger.getInstance(TabNavigator::class.java)
+
+    internal data class CatalogCandidate(
+        val title: String,
+        val agent: String,
+        val updatedAtMs: Long,
+        val archived: Boolean,
+        val rowId: Any,
+    )
+
+    internal fun selectBestCatalogCandidate(
+        candidates: List<CatalogCandidate>,
+        candidateNames: List<String>,
+        targetOwner: String,
+    ): CatalogCandidate? {
+        val owner = targetOwner.lowercase()
+        val matching = candidates
+            .filter { !it.archived && it.title.isNotBlank() && matchesTrackTitle(it.title, candidateNames) }
+            .filter { owner.isBlank() || owner == "none" || it.agent == owner }
+        if (matching.isEmpty()) return null
+        // Prefer exact title match (e.g. "Tests") over handoff-prefixed duplicates (e.g. "/handoff take tests").
+        val exact = matching.filter { c -> candidateNames.any { it == c.title.trim().lowercase() } }
+        val pool = if (exact.isNotEmpty()) exact else matching
+        return pool.maxByOrNull { it.updatedAtMs }
+    }
+
+    fun copyToClipboard(text: String) {
+        CopyPasteManager.getInstance().setContents(StringSelection(text))
+    }
+
+    fun openTrackFile(project: Project, track: AgentTrack): Boolean {
+        val vf = LocalFileSystem.getInstance().refreshAndFindFileByNioFile(track.file) ?: return false
+        FileEditorManager.getInstance(project).openFile(vf, true)
+        return true
+    }
+
+    /**
+     * Pure helper: normalizes any raw agent id / URL segment (including hex-encoded `acp.dynamic.<hex>`)
+     * into a canonical lowercase agent id (`claude`, `codex`, `antigravity`, `copilot`, or `air`).
+     */
+    internal fun normalizeAgentId(raw: String): String {
+        val tokens = raw.split(Regex("\\s+")).filter { it.isNotBlank() }
+        val expanded = tokens.joinToString(" ") { decodeAcpSegment(it) }.lowercase()
+        return when {
+            expanded.contains("codex") -> "codex"
+            expanded.contains("antigravity") -> "antigravity"
+            expanded.contains("copilot") -> "copilot"
+            expanded.contains("claude") -> "claude"
+            expanded.isNotBlank() -> expanded.trim()
+            else -> "air"
+        }
+    }
+
+    internal fun decodeAcpSegment(segment: String): String {
+        val prefix = "acp.dynamic."
+        if (!segment.startsWith(prefix)) return segment
+        val hex = segment.removePrefix(prefix)
+        if (hex.length % 2 != 0 || !hex.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }) {
+            return segment
+        }
+        return runCatching {
+            val bytes = ByteArray(hex.length / 2) { i ->
+                hex.substring(i * 2, i * 2 + 2).toInt(16).toByte()
+            }
+            String(bytes, Charsets.UTF_8)
+        }.getOrDefault(segment)
+    }
+
+    internal fun detectAgentFromMeta(url: String, className: String, directAgentId: String = "", profileAgentId: String = ""): String? {
+        val lowUrl = url.lowercase()
+        val cls = className.lowercase()
+        if (lowUrl.startsWith("claude-code://") || cls.contains("claudecodevirtualfile")) {
+            return "claude"
+        }
+        if (lowUrl.startsWith("agent-thread-view://") || cls.contains("agentthreadviewvirtualfile")) {
+            val parts = url.removePrefix("agent-thread-view://").split("/")
+            val agentSeg = parts.getOrNull(1).orEmpty()
+            return normalizeAgentId("$directAgentId $profileAgentId $agentSeg")
+        }
+        return null
+    }
+
+    /**
+     * Detects which agent owns an open editor VirtualFile based on its live agentId, URL and class.
+     */
+    fun detectAgent(vf: VirtualFile): String? {
+        val lowUrl = vf.url.lowercase()
+        val cls = vf.javaClass.name.lowercase()
+        if (lowUrl.startsWith("claude-code://") || cls.contains("claudecodevirtualfile")) {
+            return "claude"
+        }
+        if (lowUrl.startsWith("agent-thread-view://") || cls.contains("agentthreadviewvirtualfile")) {
+            val directAgentId = runCatching {
+                vf.javaClass.methods
+                    .firstOrNull { it.name.startsWith("getAgentId") && it.parameterCount == 0 }
+                    ?.invoke(vf)?.toString()
+            }.getOrNull().orEmpty()
+            val profileAgentId = if (directAgentId.isBlank()) {
+                runCatching {
+                    val profile = vf.javaClass.getMethod("getLaunchProfile").invoke(vf)
+                    profile?.javaClass?.methods
+                        ?.firstOrNull { it.name.startsWith("getAgentId") && it.parameterCount == 0 }
+                        ?.invoke(profile)?.toString()
+                }.getOrNull().orEmpty()
+            } else ""
+            return detectAgentFromMeta(vf.url, vf.javaClass.name, directAgentId, profileAgentId)
+        }
+        return null
+    }
+
+    fun detectActivity(vf: VirtualFile): TabActivity {
+        // Claude Code (swttch): ClaudeCodeVirtualFile.getBadgeState() -> NONE, WORKING, AWAITING, UNREAD
+        val badge = runCatching {
+            vf.javaClass.getMethod("getBadgeState").invoke(vf)?.toString()
+        }.getOrNull()
+        if (badge != null) {
+            return when (badge.uppercase()) {
+                "AWAITING" -> TabActivity.NEEDS_ACTION
+                "UNREAD" -> TabActivity.UNREAD
+                "WORKING" -> TabActivity.WORKING
+                else -> TabActivity.OPEN
+            }
+        }
+
+        // JetBrains Air: AgentThreadViewVirtualFile.getThreadActivity() -> READY, DRAFT, PROCESSING, REVIEWING, NEEDS_INPUT, UNREAD
+        val airActivity = runCatching {
+            vf.javaClass.getMethod("getThreadActivity").invoke(vf)?.toString()
+        }.getOrNull()
+        if (airActivity != null) {
+            return when (airActivity.uppercase()) {
+                "NEEDS_INPUT" -> TabActivity.NEEDS_ACTION
+                "UNREAD" -> TabActivity.UNREAD
+                "PROCESSING", "REVIEWING" -> TabActivity.WORKING
+                else -> TabActivity.OPEN
+            }
+        }
+
+        return TabActivity.OPEN
+    }
+
+    fun extractLocalSessionId(vf: VirtualFile): String {
+        return runCatching {
+            val lsi = vf.javaClass.getMethod("getLocalSessionIdentity").invoke(vf) ?: return ""
+            val lsid = lsi.javaClass.getMethod("getLocalSessionId").invoke(lsi) ?: return ""
+            lsid.javaClass.getMethod("getValue").invoke(lsid)?.toString().orEmpty()
+        }.getOrDefault("")
+    }
+
+    fun listOpenAgentTabs(project: Project): List<OpenAgentTab> {
+        val fem = FileEditorManager.getInstance(project)
+        return fem.openFiles.mapNotNull { vf ->
+            val agent = detectAgent(vf) ?: return@mapNotNull null
+            val title = vf.presentableName.trim().ifEmpty { vf.name.trim() }
+            OpenAgentTab(vf, title, agent, vf.url, detectActivity(vf), extractLocalSessionId(vf))
+        }
+    }
+
+    internal val HANDOFF_TITLE_RE = Regex("^/?handoff(?:\\s+(?:take|save))?\\s+", RegexOption.IGNORE_CASE)
+
+    internal fun normalizeTabTitle(title: String): String =
+        title.trim().replace(HANDOFF_TITLE_RE, "").trim().lowercase()
+
+    internal fun matchesTrackTitle(tabTitle: String, candidateNames: List<String>): Boolean {
+        val raw = tabTitle.trim().lowercase()
+        val norm = normalizeTabTitle(tabTitle)
+        val slug = TrackParser.slugify(norm)
+        return candidateNames.any { it == raw || it == norm || it == slug }
+    }
+
+    fun findOpenTab(project: Project, track: AgentTrack, agentOverride: String? = null): OpenAgentTab? {
+        val targetAgent = (agentOverride ?: track.owner).lowercase()
+        val openTabs = listOpenAgentTabs(project)
+
+        // 1. Exact saved URL match when agent matches
+        if (track.session.url.isNotBlank() &&
+            (track.session.agent.isBlank() || track.session.agent.equals(targetAgent, ignoreCase = true))
+        ) {
+            openTabs.firstOrNull { it.url == track.session.url }?.let { return it }
+        }
+
+        // 2. Match by (title or normalized handoff title, agent)
+        val names = candidateNames(track)
+        val byName = openTabs.filter { tab -> matchesTrackTitle(tab.title, names) }
+        if (byName.isEmpty()) return null
+        if (targetAgent.isBlank() || targetAgent == "none") return byName.first()
+        return byName.firstOrNull { it.agent.equals(targetAgent, ignoreCase = true) }
+            ?: byName.firstOrNull { it.agent == "air" && targetAgent in setOf("codex", "antigravity", "copilot") }
+    }
+
+    private fun candidateNames(track: AgentTrack): List<String> = listOfNotNull(
+        track.session.title.takeIf { it.isNotBlank() },
+        track.title.takeIf { it.isNotBlank() },
+        track.track.takeIf { it.isNotBlank() },
+    ).map { it.lowercase() }.distinct()
+
+    fun focusOrOpenForTrack(project: Project, track: AgentTrack, runHandoffIfNew: Boolean = false): String {
+        val fem = FileEditorManager.getInstance(project)
+        val owner = track.owner.lowercase()
+
+        // 1. Focus already-open tab matching (title, owner)
+        val openTab = findOpenTab(project, track)
+        if (openTab != null) {
+            fem.openFile(openTab.file, true)
+            if (HANDOFF_TITLE_RE.containsMatchIn(openTab.title)) {
+                renameAirSessionIfSupported(openTab.file, track.title)
+            }
+            if (track.session.url != openTab.url || (openTab.localSessionId.isNotBlank() && track.session.airId != openTab.localSessionId)) {
+                runCatching { TrackParser.updateSessionUrl(track.file, owner, openTab.url, openTab.localSessionId.ifBlank { null }) }
+            }
+            return "Focused ${AgentInfo.labelFor(openTab.agent)} tab '${openTab.title}'."
+        }
+
+        // 2. For Air agents (Codex, Antigravity, Copilot):
+        //    2a. Reopen directly by plugin-saved `session.air_id` (LocalSessionId) — bypasses "Show more..." pagination!
+        //    2b. Fallback: reopen from Air's loaded Agent Sessions catalog by (title, owner).
+        if (owner in setOf("codex", "antigravity", "copilot")) {
+            if (track.session.airId.isNotBlank() &&
+                (track.session.agent.isBlank() || track.session.agent.equals(owner, ignoreCase = true))
+            ) {
+                if (openAirSessionByLocalId(project, track.session.airId)) {
+                    return "Reopened ${AgentInfo.labelFor(owner)} session '${track.title}'."
+                }
+            }
+            val openedFromCatalog = openClosedAirSessionFromCatalog(project, track)
+            if (openedFromCatalog != null) {
+                return "Reopened ${AgentInfo.labelFor(owner)} session '$openedFromCatalog'."
+            }
+        }
+
+        // 3. For Claude Code (`claude-code://`): reopen closed tab by saved URL and restore its display name.
+        if (owner == "claude" && track.session.url.isNotBlank() &&
+            (track.session.agent.isBlank() || track.session.agent.equals(owner, ignoreCase = true))
+        ) {
+            val savedVf = VirtualFileManager.getInstance().findFileByUrl(track.session.url)
+            if (savedVf != null) {
+                applyTrackTitleIfSupported(savedVf, track.title)
+                fem.openFile(savedVf, true)
+                runCatching { FileEditorManagerEx.getInstanceEx(project).updateFilePresentation(savedVf) }
+                return "Reopened ${AgentInfo.labelFor(owner)} tab '${track.title}'."
+            }
+        }
+
+        // 3. No existing tab for this owner -> copy resume command & open a new tab for that agent
+        val resumeCmd = "/handoff take ${track.track}"
+        copyToClipboard(resumeCmd)
+
+        return when (owner) {
+            "claude" -> {
+                if (invokeActionById(project, "ClaudeCode.NewTab")) {
+                    "Opened new Claude Code tab. Copied '$resumeCmd'."
+                } else {
+                    ToolWindowManager.getInstance(project).getToolWindow("Claude Sessions")?.activate(null, true)
+                    "Activated Claude Sessions. Copied '$resumeCmd'."
+                }
+            }
+            "codex", "antigravity", "copilot" -> {
+                if (!runHandoffIfNew) {
+                    ToolWindowManager.getInstance(project).getToolWindow("air.threads")?.activate(null, true)
+                    return "'${track.title}' (${AgentInfo.labelFor(owner)}) not linked yet — open it once in Agent Sessions to link."
+                }
+                val launched = launchAirSessionForAgent(
+                    project = project,
+                    owner = owner,
+                    trackTitle = track.title,
+                    initialPrompt = resumeCmd,
+                )
+                if (launched != null) {
+                    scheduleAirTabSync(project, track)
+                    "Started Air session '${track.title}' ($launched) running '$resumeCmd'."
+                } else {
+                    val pickerOpened = openAirAgentPicker(project)
+                    if (!pickerOpened) {
+                        ToolWindowManager.getInstance(project).getToolWindow("air.threads")?.activate(null, true)
+                    }
+                    "Opened Air picker for ${AgentInfo.labelFor(owner)}. Copied '$resumeCmd'."
+                }
+            }
+            else -> "No owner set for '${track.title}'. Copied '$resumeCmd'."
+        }
+    }
+
+    fun closeOtherAgentTabsForTrack(project: Project, track: AgentTrack): Int {
+        val fem = FileEditorManager.getInstance(project)
+        val names = candidateNames(track)
+        val owner = track.owner.lowercase()
+        var closed = 0
+        for (tab in listOpenAgentTabs(project)) {
+            val raw = tab.title.trim().lowercase()
+            val norm = normalizeTabTitle(tab.title)
+            val slug = TrackParser.slugify(norm)
+            if (names.any { it == raw || it == norm || it == slug } && !tab.agent.equals(owner, ignoreCase = true)) {
+                fem.closeFile(tab.file)
+                closed++
+            }
+        }
+        return closed
+    }
+
+    private val DEFAULT_UNTITLED_SLUGS = setOf(
+        "agents",
+        "claude-code",
+        "new-session",
+        "new-chat",
+        "untitled",
+    )
+
+    /**
+     * Scans currently open Claude Code & Air editor tabs and creates missing `.agents/tracks/<slug>.md`
+     * files, grouping duplicate tab names (e.g. multiple "Fixes" tabs) into a single track.
+     */
+    fun importOpenTabs(project: Project, tracksDir: Path): Int {
+        Files.createDirectories(tracksDir)
+        val grouped = linkedMapOf<String, MutableList<OpenAgentTab>>()
+        for (tab in listOpenAgentTabs(project)) {
+            val cleanTitle = tab.title.trim().replace(HANDOFF_TITLE_RE, "").trim().ifEmpty { tab.title.trim() }
+            val slug = TrackParser.slugify(cleanTitle)
+            if (slug.isBlank() || slug in DEFAULT_UNTITLED_SLUGS) continue
+            grouped.computeIfAbsent(slug) { mutableListOf() }.add(tab.copy(title = cleanTitle))
+        }
+        var created = 0
+        for ((slug, tabs) in grouped) {
+            val file = tracksDir.resolve("$slug.md")
+            if (Files.exists(file)) continue
+            val primary = tabs.last()
+            val agentsList = tabs.map { AgentInfo.labelFor(it.agent) }.distinct().joinToString(", ")
+            TrackParser.createTrack(
+                tracksDir = tracksDir,
+                title = primary.title,
+                owner = primary.agent,
+                goal = "Imported from open tab(s): $agentsList.",
+                sessionUrl = primary.url,
+            )
+            created++
+        }
+        return created
+    }
+
+    private fun listAirCatalogCandidates(project: Project): Pair<Any, List<CatalogCandidate>>? {
+        val tw = ToolWindowManager.getInstance(project).getToolWindow("air.threads") ?: return null
+        val panel = tw.contentManagerIfCreated?.contents?.firstOrNull()?.component ?: return null
+
+        val summaries = mutableListOf<Any>()
+
+        // 1. Primary: full unfiltered SessionsSnapshot via modelRpcService.sessions.value.allSessions()
+        //    (includes sessions folded under "Show more..." in Agent Sessions!)
+        runCatching {
+            val modelRpc = getDeclaredFieldUpHierarchy(panel, "modelRpcService") ?: return@runCatching
+            val sessionsFlow = getDeclaredFieldUpHierarchy(modelRpc, "sessions") ?: return@runCatching
+            val snapshot = sessionsFlow.javaClass.getMethod("getValue").invoke(sessionsFlow) ?: return@runCatching
+            val seq = snapshot.javaClass.getMethod("allSessions").invoke(snapshot) as? Sequence<*> ?: return@runCatching
+            for (s in seq) {
+                if (s != null) summaries.add(s)
+            }
+        }
+
+        // 2. Fallback: visible tree entries if SessionsSnapshot was unavailable
+        if (summaries.isEmpty()) {
+            runCatching {
+                val treeState = getDeclaredFieldUpHierarchy(panel, "treeState") ?: return@runCatching
+                val modelRef = treeState.javaClass.getMethod("getModel").invoke(treeState)
+                val treeModel = modelRef?.javaClass?.getMethod("get")?.invoke(modelRef) ?: return@runCatching
+                val entriesById = treeModel.javaClass.getMethod("getEntriesById").invoke(treeModel) as? Map<*, *>
+                    ?: return@runCatching
+                for ((_, entry) in entriesById) {
+                    if (entry == null) continue
+                    val node = runCatching { entry.javaClass.getMethod("getNode").invoke(entry) }.getOrNull() ?: continue
+                    val summary = runCatching { node.javaClass.getMethod("getSession").invoke(node) }.getOrNull() ?: continue
+                    summaries.add(summary)
+                }
+            }
+        }
+
+        val projBase = project.basePath?.replace("\\", "/")?.lowercase()
+        val out = mutableListOf<CatalogCandidate>()
+        for (summary in summaries) {
+            val rowId = runCatching { summary.javaClass.getMethod("getRowId").invoke(summary) }.getOrNull()
+                ?: continue
+            val archived = runCatching {
+                summary.javaClass.getMethod("getArchived").invoke(summary) as? Boolean
+            }.getOrDefault(false) ?: false
+            val title = (runCatching {
+                summary.javaClass.getMethod("getTitle").invoke(summary) as? String
+            }.getOrNull() ?: "").trim()
+            val rawAgentId = runCatching {
+                summary.javaClass.methods
+                    .firstOrNull { (it.name.startsWith("getAgentId") || it.name.startsWith("component22")) && it.parameterCount == 0 }
+                    ?.invoke(summary)?.toString()
+            }.getOrNull().orEmpty()
+            val updatedAt = runCatching {
+                summary.javaClass.getMethod("getUpdatedAtMs").invoke(summary) as? Long
+            }.getOrNull() ?: 0L
+
+            // Filter out sessions belonging to a completely different project workspace when known
+            val wsStr = runCatching {
+                summary.javaClass.getMethod("getWorkspaceId").invoke(summary)?.toString()
+            }.getOrNull()?.replace("\\", "/")?.lowercase()
+            if (projBase != null && wsStr != null && wsStr.contains(":/") && !wsStr.contains(projBase)) {
+                continue
+            }
+
+            out.add(CatalogCandidate(title, normalizeAgentId(rawAgentId), updatedAt, archived, rowId))
+        }
+        return panel to out
+    }
+
+    /**
+     * Reopens a closed Air session directly by its saved `LocalSessionId` string, reconstructing
+     * `SessionRowId(SessionWorkspaceId(projectDir), LocalSessionIdentity(projectDir, LocalSessionId(id)))`.
+     * Works even when the session is folded behind "Show more..." in Agent Sessions.
+     */
+    @Suppress("UNCHECKED_CAST")
+    private fun openAirSessionByLocalId(project: Project, localSessionId: String): Boolean {
+        val projectDir = project.basePath ?: return false
+        return runCatching {
+            val tw = ToolWindowManager.getInstance(project).getToolWindow("air.threads") ?: return false
+            val panel = tw.contentManagerIfCreated?.contents?.firstOrNull()?.component ?: return false
+            val controller = getDeclaredFieldUpHierarchy(panel, "interactionController") ?: return false
+            val openThread = getDeclaredFieldUpHierarchy(controller, "openThread") ?: return false
+            val airCl = panel.javaClass.classLoader
+
+            val wsCls = airCl.loadClass("com.intellij.air.shared.core.identity.SessionWorkspaceId")
+            val lsidCls = airCl.loadClass("com.intellij.air.shared.core.identity.LocalSessionId")
+            val lsiCls = airCl.loadClass("com.intellij.air.shared.core.identity.LocalSessionIdentity")
+            val rowIdCls = airCl.loadClass("com.intellij.air.shared.core.identity.SessionRowId")
+
+            val wsId = wsCls.getConstructor(String::class.java).newInstance(projectDir)
+            val lsid = lsidCls.getConstructor(String::class.java).newInstance(localSessionId)
+            val lsi = lsiCls.getConstructor(String::class.java, lsidCls).newInstance(projectDir, lsid)
+            val rowId = rowIdCls.getConstructor(wsCls, lsiCls).newInstance(wsId, lsi)
+
+            val entryPointCls = airCl.loadClass("com.intellij.air.shared.threads.AgentEntryPoint")
+            val openModeCls = airCl.loadClass("com.intellij.air.shared.threads.model.AgentThreadViewOpenMode")
+            val entryPoint = entryPointCls.enumConstants.firstOrNull { it.toString() == "TREE_ROW" }
+                ?: entryPointCls.enumConstants.first()
+            val openMode = openModeCls.enumConstants.firstOrNull { it.toString() == "OPEN_AND_FOCUS" }
+                ?: openModeCls.enumConstants.first()
+
+            val fn = openThread as? Function4<Any?, Any?, Any?, Any?, Any?>
+            if (fn != null) {
+                fn.invoke(rowId, project, entryPoint, openMode)
+            } else {
+                val invokeMethod = openThread.javaClass.methods.firstOrNull {
+                    it.name == "invoke" && it.parameterCount == 4
+                } ?: return false
+                invokeMethod.isAccessible = true
+                invokeMethod.invoke(openThread, rowId, project, entryPoint, openMode)
+            }
+            true
+        }.onFailure { err ->
+            LOG.warn("AgentTracks: openAirSessionByLocalId failed for id=$localSessionId", err)
+        }.getOrDefault(false)
+    }
+
+    /**
+     * Reopens a closed Air session (Codex, Antigravity, Copilot) via Air's live `Agent Sessions`
+     * catalog (`AgentThreadsToolWindowPanel.treeState` + `interactionController.openThread`),
+     * matching by `(title, owner)` and picking the most recently updated non-archived session.
+     */
+    @Suppress("UNCHECKED_CAST")
+    private fun openClosedAirSessionFromCatalog(project: Project, track: AgentTrack): String? {
+        return runCatching {
+            val (panel, candidates) = listAirCatalogCandidates(project) ?: return null
+            val best = selectBestCatalogCandidate(candidates, candidateNames(track), track.owner) ?: return null
+
+            val controller = getDeclaredFieldUpHierarchy(panel, "interactionController") ?: return null
+            val openThread = getDeclaredFieldUpHierarchy(controller, "openThread") ?: return null
+            val airCl = panel.javaClass.classLoader
+            val entryPointCls = airCl.loadClass("com.intellij.air.shared.threads.AgentEntryPoint")
+            val openModeCls = airCl.loadClass("com.intellij.air.shared.threads.model.AgentThreadViewOpenMode")
+            val entryPoint = entryPointCls.enumConstants.firstOrNull { it.toString() == "TREE_ROW" }
+                ?: entryPointCls.enumConstants.first()
+            val openMode = openModeCls.enumConstants.firstOrNull { it.toString() == "OPEN_AND_FOCUS" }
+                ?: openModeCls.enumConstants.first()
+
+            val fn = openThread as? Function4<Any?, Any?, Any?, Any?, Any?>
+            if (fn != null) {
+                fn.invoke(best.rowId, project, entryPoint, openMode)
+            } else {
+                val invokeMethod = openThread.javaClass.methods.firstOrNull {
+                    it.name == "invoke" && it.parameterCount == 4
+                } ?: return null
+                invokeMethod.isAccessible = true
+                invokeMethod.invoke(openThread, best.rowId, project, entryPoint, openMode)
+            }
+            // Persist LocalSessionId from rowId so future reopens bypass "Show more..." pagination
+            runCatching {
+                val lsi = best.rowId.javaClass.getMethod("getLocalSessionIdentity").invoke(best.rowId)
+                val lsid = lsi?.javaClass?.getMethod("getLocalSessionId")?.invoke(lsi)
+                val idVal = lsid?.javaClass?.getMethod("getValue")?.invoke(lsid)?.toString().orEmpty()
+                if (idVal.isNotBlank()) {
+                    TrackParser.updateSessionUrl(track.file, track.owner, track.session.url, idVal)
+                }
+            }
+            best.title
+        }.onFailure { err ->
+            LOG.warn("AgentTracks: openClosedAirSessionFromCatalog failed for '${track.title}' (${track.owner})", err)
+        }.getOrNull()
+    }
+
+    private fun applyTrackTitleIfSupported(vf: VirtualFile, title: String) {
+        if (title.isBlank()) return
+        runCatching {
+            vf.javaClass.getMethod("setDisplayName", String::class.java).invoke(vf, title)
+        }
+    }
+
+    /**
+     * Renames an Air session tab (`AgentThreadViewVirtualFile`) via Air's
+     * `AgentLaunchedThreadRenames.renameLaunchedSession(LocalSessionIdentity, String)` service.
+     */
+    fun renameAirSessionIfSupported(vf: VirtualFile, newTitle: String): Boolean {
+        if (newTitle.isBlank()) return false
+        return runCatching {
+            val identity = vf.javaClass.getMethod("getLocalSessionIdentity").invoke(vf) ?: return false
+            val airCl = vf.javaClass.classLoader
+            val renamesClass = airCl.loadClass("com.intellij.air.session.runtime.service.AgentLaunchedThreadRenames")
+            val service = ApplicationManager.getApplication().getService(renamesClass) ?: return false
+            val renameMethod = renamesClass.methods.firstOrNull {
+                it.name == "renameLaunchedSession" && it.parameterCount == 2
+            } ?: return false
+            renameMethod.invoke(service, identity, newTitle)
+            true
+        }.getOrDefault(false)
+    }
+
+    /**
+     * After launching a new Air session, save its `agent-thread-view://` URL into the track file
+     * (so closing & reopening it later reopens the existing thread instead of starting a new one)
+     * and re-apply the track title if the ACP agent overwrote it with `/handoff take ...`.
+     */
+    private fun scheduleAirTabSync(project: Project, track: AgentTrack) {
+        val delaysMs = listOf(2500, 7000, 15000)
+        for (delay in delaysMs) {
+            Timer(delay) {
+                if (project.isDisposed) return@Timer
+                val tab = findOpenTab(project, track) ?: return@Timer
+                if (tab.url.isNotBlank() || tab.localSessionId.isNotBlank()) {
+                    runCatching {
+                        TrackParser.updateSessionUrl(track.file, track.owner, tab.url, tab.localSessionId.ifBlank { null })
+                    }
+                }
+                if (!tab.title.equals(track.title, ignoreCase = false)) {
+                    renameAirSessionIfSupported(tab.file, track.title)
+                }
+            }.apply {
+                isRepeats = false
+                start()
+            }
+        }
+    }
+
+    private fun getDeclaredFieldUpHierarchy(obj: Any, fieldName: String): Any? {
+        var cls: Class<*>? = obj.javaClass
+        while (cls != null) {
+            val f = runCatching { cls.getDeclaredField(fieldName) }.getOrNull()
+            if (f != null) {
+                f.isAccessible = true
+                return f.get(obj)
+            }
+            cls = cls.superclass
+        }
+        return null
+    }
+
+    /**
+     * Launches a new JetBrains Air session pre-selected for `owner` (`codex`, `antigravity`, `copilot`),
+     * titled `trackTitle`, and immediately sends `initialPrompt` (`/handoff take <track>`) via
+     * `AgentNewSessionLauncher.startWithMessage(...)`. Falls back to `launchNewSession` if unavailable.
+     */
+    private fun launchAirSessionForAgent(
+        project: Project,
+        owner: String,
+        trackTitle: String,
+        initialPrompt: String?,
+    ): String? {
+        return runCatching {
+            val action = ActionManager.getInstance().getAction("AgentThreads.MainToolbar.NewThread") ?: return null
+            val surface = getDeclaredFieldUpHierarchy(action, "surface") ?: return null
+            val picker = getDeclaredFieldUpHierarchy(action, "picker") ?: return null
+
+            val event = AnActionEvent.createEvent(
+                action,
+                SimpleDataContext.getProjectContext(project),
+                null,
+                ActionPlaces.MAIN_TOOLBAR,
+                ActionUiKind.NONE,
+                null,
+            )
+
+            val resolveSnapshot = picker.javaClass.getMethod("resolveSnapshot", AnActionEvent::class.java)
+            val snapshot = resolveSnapshot.invoke(picker, event) ?: return null
+
+            val target = snapshot.javaClass.getMethod("getTarget").invoke(snapshot) ?: return null
+            val pickerState = snapshot.javaClass.getMethod("getPickerState").invoke(snapshot) ?: return null
+            val rows = pickerState.javaClass.getField("rows").get(pickerState) as? List<*> ?: return null
+
+            var matchedRow: Any? = null
+            var matchedLabel = ""
+            for (row in rows) {
+                if (row == null) continue
+                val text = (runCatching { row.javaClass.getField("text").get(row) as? String }.getOrNull() ?: "").trim()
+                val profile = runCatching { row.javaClass.getField("directLaunchProfile").get(row) }.getOrNull()
+                    ?: runCatching { row.javaClass.getField("launchProfile").get(row) }.getOrNull()
+                val agentId = profile?.let { p ->
+                    p.javaClass.methods.firstOrNull { it.name.startsWith("getAgentId") && it.parameterCount == 0 }
+                        ?.invoke(p)?.toString()
+                }.orEmpty()
+                val hay = "$text $agentId".lowercase()
+                if (hay.contains(owner.lowercase())) {
+                    matchedRow = row
+                    matchedLabel = text.ifEmpty { AgentInfo.labelFor(owner) }
+                    break
+                }
+            }
+            if (matchedRow == null) return null
+
+            val baseProfile = runCatching { matchedRow.javaClass.getField("directLaunchProfile").get(matchedRow) }.getOrNull()
+                ?: runCatching { matchedRow.javaClass.getField("launchProfile").get(matchedRow) }.getOrNull()
+                ?: return null
+
+            val airCl = surface.javaClass.classLoader
+            val ctxClass = airCl.loadClass("com.intellij.air.ui.AgentNewSessionContext")
+            val context = if (ctxClass.isInstance(target)) {
+                target
+            } else {
+                val ctor = ctxClass.constructors.firstOrNull { it.parameterCount == 4 } ?: return null
+                ctor.newInstance(project, null, project.basePath, null)
+            }
+
+            val entryPoint = surface.javaClass.getMethod("getPickerEntryPoint").invoke(surface)
+            val workspaceId = runCatching { context.javaClass.getMethod("getSessionWorkspaceId").invoke(context) }.getOrNull()
+            val projectDir = runCatching { context.javaClass.getMethod("getProjectDirectory").invoke(context) as? String }.getOrNull()
+                ?: project.basePath
+            val sessionFolderId = runCatching { context.javaClass.getMethod("getSessionFolderId").invoke(context) }.getOrNull()
+
+            // Primary path (only when initialPrompt is provided, e.g. Switch Agent):
+            // AgentNewSessionLauncher.startWithMessage(...) — sets tab title & sends /handoff once!
+            val started = if (!initialPrompt.isNullOrBlank()) {
+                runCatching {
+                    val launcherKt = airCl.loadClass("com.intellij.air.frontend.launch.AgentNewSessionLauncherKt")
+                    val launcher = launcherKt.getMethod("agentNewSessionLauncher").invoke(null)
+                    val msgStartClass = airCl.loadClass("com.intellij.air.frontend.launch.AgentNewSessionMessageStart")
+                    val msgStartCtor = msgStartClass.constructors.firstOrNull { it.parameterCount == 6 } ?: return@runCatching false
+                    val msgStart = msgStartCtor.newInstance(
+                        initialPrompt,
+                        initialPrompt,
+                        trackTitle.ifBlank { null },
+                        sessionFolderId,
+                        false,
+                        null,
+                    )
+                    val startMethod = launcher.javaClass.methods.firstOrNull {
+                        it.name == "startWithMessage" && it.parameterCount == 6
+                    } ?: return@runCatching false
+                    startMethod.invoke(launcher, workspaceId, projectDir, baseProfile, project, entryPoint, msgStart)
+                    true
+                }.getOrDefault(false)
+            } else {
+                false
+            }
+
+            if (started) return matchedLabel
+
+            // Secondary path: open draft in the right agent via access$launchNewSession
+            val actionsKt = airCl.loadClass("com.intellij.air.ui.AgentNewSessionActionsKt")
+            val launchMethod = actionsKt.methods.firstOrNull {
+                it.name == "access\$launchNewSession" && it.parameterCount == 6
+            } ?: return null
+            launchMethod.invoke(null, surface, project, context, baseProfile, entryPoint, "AgentTracks")
+            matchedLabel
+        }.getOrNull()
+    }
+
+    private fun openAirAgentPicker(project: Project): Boolean {
+        val action = ActionManager.getInstance().getAction("AgentThreads.MainToolbar.NewThread") ?: return false
+        val event = AnActionEvent.createEvent(
+            action,
+            SimpleDataContext.getProjectContext(project),
+            null,
+            ActionPlaces.MAIN_TOOLBAR,
+            ActionUiKind.NONE,
+            null,
+        )
+        return runCatching {
+            action.javaClass.getMethod("openPicker", AnActionEvent::class.java).invoke(action, event)
+            true
+        }.getOrElse {
+            invokeActionById(project, "AgentThreads.MainToolbar.NewThread")
+        }
+    }
+
+    private fun invokeActionById(project: Project, actionId: String): Boolean {
+        val am = ActionManager.getInstance()
+        val action = am.getAction(actionId) ?: return false
+        val dataContext = SimpleDataContext.getProjectContext(project)
+        val event = AnActionEvent.createEvent(
+            action,
+            dataContext,
+            null,
+            ActionPlaces.MAIN_TOOLBAR,
+            ActionUiKind.NONE,
+            null,
+        )
+        action.update(event)
+        if (!event.presentation.isEnabled) return false
+        action.actionPerformed(event)
+        return true
+    }
+
+    fun collectDiagnostics(project: Project): String = buildString {
+        appendLine("=== Detected Agent Tabs ===")
+        val detected = listOpenAgentTabs(project)
+        if (detected.isEmpty()) {
+            appendLine("  (none)")
+        } else {
+            for (t in detected) {
+                appendLine("  [${t.agent}] activity=${t.activity} title='${t.title}' localId='${t.localSessionId}' url=${t.url}")
+            }
+        }
+
+        appendLine()
+        appendLine("=== Air Catalog Sessions (Agent Sessions) ===")
+        val catalog = runCatching { listAirCatalogCandidates(project)?.second }.getOrNull()
+        if (catalog.isNullOrEmpty()) {
+            appendLine("  (none or air.threads not initialized)")
+        } else {
+            for (c in catalog.sortedByDescending { it.updatedAtMs }.take(25)) {
+                appendLine("  [${c.agent}] archived=${c.archived} title='${c.title}' updatedAt=${c.updatedAtMs}")
+            }
+        }
+
+        appendLine()
+        appendLine("=== Open Editor Tabs (FileEditorManager) ===")
+        val fem = FileEditorManager.getInstance(project)
+        if (fem.openFiles.isEmpty()) {
+            appendLine("  (none)")
+        } else {
+            for (vf in fem.openFiles) {
+                appendLine("  presentable='${vf.presentableName}' name='${vf.name}' class=${vf.javaClass.name} fileType=${vf.fileType.name} url=${vf.url}")
+            }
+        }
+
+        appendLine()
+        appendLine("=== ToolWindows ===")
+        val twm = ToolWindowManager.getInstance(project)
+        for (id in twm.toolWindowIds.sorted()) {
+            val tw = twm.getToolWindow(id) ?: continue
+            val interesting = listOf("ccg", "claude", "air", "ai", "agent", "copilot", "codex")
+                .any { id.lowercase().contains(it) }
+            if (interesting) {
+                val cm = tw.contentManagerIfCreated
+                appendLine("  [$id] visible=${tw.isVisible} contents=${cm?.contentCount ?: "(not initialized)"}")
+                if (cm != null) {
+                    for (c in cm.contents) {
+                        appendLine("    - displayName='${c.displayName}' tabName='${c.tabName}' component=${c.component.javaClass.name}")
+                    }
+                }
+            }
+        }
+    }
+}

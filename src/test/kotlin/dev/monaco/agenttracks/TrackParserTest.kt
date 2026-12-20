@@ -1,0 +1,125 @@
+package dev.monaco.agenttracks
+
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.io.TempDir
+import java.nio.file.Files
+import java.nio.file.Path
+
+class TrackParserTest {
+
+    @TempDir
+    lateinit var tmp: Path
+
+    @Test
+    fun `create and parse round-trip preserves metadata and goal`() {
+        val file = TrackParser.createTrack(
+            tracksDir = tmp,
+            title = "Features",
+            owner = "codex",
+            goal = "Implement DataLoader batching",
+            sessionUrl = "agent-thread-view://4/codex/4de76426/abc123",
+        )
+        assertEquals("features.md", file.fileName.toString())
+
+        val parsed = TrackParser.parse(file)
+        assertEquals("features", parsed.track)
+        assertEquals("Features", parsed.title)
+        assertEquals("codex", parsed.owner)
+        assertEquals("active", parsed.status)
+        assertEquals("codex", parsed.session.agent)
+        assertEquals("Features", parsed.session.title)
+        assertEquals("agent-thread-view://4/codex/4de76426/abc123", parsed.session.url)
+        assertEquals("Implement DataLoader batching", parsed.goal)
+        assertTrue(parsed.worktrees.isEmpty())
+    }
+
+    @Test
+    fun `updateSessionUrl preserves body and updated_at while setting url`() {
+        val file = TrackParser.createTrack(tmp, "Tests", "copilot", "Own test infra")
+        val before = TrackParser.parse(file)
+        assertEquals("", before.session.url)
+
+        val copilotUrl = "agent-thread-view://4//4de76426/7mv6qo1atucudkzzalfk8yxhj"
+        TrackParser.updateSessionUrl(file, "copilot", copilotUrl, "local:abc-123")
+
+        val after = TrackParser.parse(file)
+        assertEquals(copilotUrl, after.session.url)
+        assertEquals("local:abc-123", after.session.airId)
+        assertEquals("", after.session.id)
+        assertEquals("copilot", after.session.agent)
+        assertEquals(before.updatedAt, after.updatedAt)
+        assertEquals("Own test infra", after.goal)
+    }
+
+    @Test
+    fun `updateOwner switches owner and status`() {
+        val file = TrackParser.createTrack(tmp, "Vulns", "claude", "Track CVEs")
+        TrackParser.updateOwner(file, "antigravity", "")
+        val switched = TrackParser.parse(file)
+        assertEquals("antigravity", switched.owner)
+        assertEquals("active", switched.status)
+        assertEquals("antigravity", switched.session.agent)
+
+        TrackParser.updateOwner(file, "none")
+        val idle = TrackParser.parse(file)
+        assertEquals("none", idle.owner)
+        assertEquals("idle", idle.status)
+    }
+
+    @Test
+    fun `renameTrack renames file and frontmatter fields`() {
+        val file = TrackParser.createTrack(tmp, "Claude Code", "claude", "CVE follow-up")
+        val renamed = TrackParser.renameTrack(file, "Vulns")
+
+        assertFalse(Files.exists(file))
+        assertTrue(Files.exists(renamed))
+        assertEquals("vulns.md", renamed.fileName.toString())
+
+        val parsed = TrackParser.parse(renamed)
+        assertEquals("vulns", parsed.track)
+        assertEquals("Vulns", parsed.title)
+        assertEquals("Vulns", parsed.session.title)
+        assertEquals("CVE follow-up", parsed.goal)
+    }
+
+    @Test
+    fun `parse reads worktrees list cleanly`() {
+        val md = """
+            ---
+            track: tests
+            title: Tests
+            owner: copilot
+            status: active
+            updated_at: 2026-12-20T18:28:36-03:00
+            session:
+              agent: copilot
+              title: Tests
+              id: ""
+              url: "agent-thread-view://4//4de76426/7mv6qo1atucudkzzalfk8yxhj"
+            worktrees:
+              - path: C:/Dev/repo/.worktrees/a
+                branch: test/a
+                pr: 363
+              - path: C:/Dev/repo/.worktrees/b
+                branch: test/b
+                pr: 407
+            ---
+
+            ## Goal
+
+            Keep tests green.
+        """.trimIndent()
+        val file = tmp.resolve("tests.md")
+        Files.writeString(file, md)
+
+        val parsed = TrackParser.parse(file)
+        assertEquals(2, parsed.worktrees.size)
+        assertEquals("test/a", parsed.worktrees[0].branch)
+        assertEquals("363", parsed.worktrees[0].pr)
+        assertEquals("test/b", parsed.worktrees[1].branch)
+        assertEquals("Keep tests green.", parsed.goal)
+    }
+}

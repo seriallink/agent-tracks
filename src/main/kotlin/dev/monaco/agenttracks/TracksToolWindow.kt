@@ -1,0 +1,658 @@
+package dev.monaco.agenttracks
+
+import com.intellij.icons.AllIcons
+import com.intellij.ide.util.PropertiesComponent
+import com.intellij.openapi.actionSystem.ActionManager
+import com.intellij.openapi.actionSystem.ActionPlaces
+import com.intellij.openapi.actionSystem.AnAction
+import com.intellij.openapi.actionSystem.AnActionEvent
+import com.intellij.openapi.actionSystem.DefaultActionGroup
+import com.intellij.openapi.actionSystem.ToggleAction
+import com.intellij.openapi.actionSystem.toolbarLayout.ToolbarLayoutStrategy
+import com.intellij.openapi.application.ApplicationManager
+import com.intellij.openapi.fileEditor.FileEditorManager
+import com.intellij.openapi.fileEditor.FileEditorManagerListener
+import com.intellij.openapi.project.DumbAware
+import com.intellij.openapi.project.DumbAwareAction
+import com.intellij.openapi.project.Project
+import com.intellij.openapi.util.Disposer
+import com.intellij.openapi.vfs.VirtualFile
+import com.intellij.openapi.ui.ComboBox
+import com.intellij.openapi.ui.DialogWrapper
+import com.intellij.openapi.ui.Messages
+import com.intellij.openapi.wm.ToolWindow
+import com.intellij.openapi.wm.ToolWindowFactory
+import com.intellij.ui.DocumentAdapter
+import com.intellij.ui.JBColor
+import com.intellij.ui.SearchTextField
+import com.intellij.ui.components.JBLabel
+import com.intellij.ui.components.JBScrollPane
+import com.intellij.ui.components.JBTextArea
+import com.intellij.ui.components.JBTextField
+import com.intellij.ui.content.ContentFactory
+import com.intellij.ui.table.JBTable
+import com.intellij.util.ui.FormBuilder
+import com.intellij.util.ui.JBUI
+import java.awt.BorderLayout
+import java.awt.Color
+import java.awt.Component
+import java.awt.Dimension
+import java.awt.Font
+import java.awt.event.MouseAdapter
+import java.awt.event.MouseEvent
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import java.time.LocalDate
+import javax.swing.JCheckBoxMenuItem
+import javax.swing.JComponent
+import javax.swing.JMenuItem
+import javax.swing.JPanel
+import javax.swing.JPopupMenu
+import javax.swing.JTable
+import javax.swing.ListSelectionModel
+import javax.swing.Timer
+import javax.swing.event.DocumentEvent
+import javax.swing.table.AbstractTableModel
+import javax.swing.table.DefaultTableCellRenderer
+
+private enum class TrackColumn(val id: String, val title: String, val preferredWidth: Int, val hideable: Boolean = true) {
+    TRACK("track", "Track", 100, hideable = false),
+    OWNER("owner", "Owner", 95),
+    ACTIVITY("activity", "Activity", 85),
+    STATUS("status", "Status", 70),
+    UPDATED("updated", "Updated", 110),
+    WORKTREES("worktrees", "Worktrees", 65),
+    GOAL("goal", "Goal", 200);
+
+    fun valueOf(t: AgentTrack, activity: TabActivity): String = when (this) {
+        TRACK -> if (t.archived) "${t.title} [archived]" else t.title
+        OWNER -> {
+            val label = AgentInfo.labelFor(t.owner)
+            if (t.owner == "none" || t.archived) {
+                label
+            } else if (activity == TabActivity.CLOSED) {
+                "○ $label"
+            } else {
+                "● $label"
+            }
+        }
+        ACTIVITY -> if (t.archived) {
+            "—"
+        } else {
+            when (activity) {
+                TabActivity.NEEDS_ACTION -> "▲ Waiting"
+                TabActivity.WORKING -> "● Working"
+                TabActivity.UNREAD -> "● Unread"
+                TabActivity.OPEN -> "● Idle"
+                TabActivity.CLOSED -> "○ Closed"
+            }
+        }
+        STATUS -> if (t.archived) "archived" else t.status
+        UPDATED -> t.updatedAt.take(16).replace("T", " ")
+        WORKTREES -> t.worktrees.size.toString()
+        GOAL -> t.goal
+    }
+}
+
+class TracksToolWindowFactory : ToolWindowFactory, DumbAware {
+    override fun createToolWindowContent(project: Project, toolWindow: ToolWindow) {
+        val panel = TracksPanel(project)
+        val content = ContentFactory.getInstance().createContent(panel, "", false)
+        Disposer.register(content) { panel.dispose() }
+        toolWindow.contentManager.addContent(content)
+    }
+}
+
+private class TracksTableModel(initialHidden: Set<String>) : AbstractTableModel() {
+    var hiddenIds: MutableSet<String> = initialHidden.toMutableSet()
+    var visibleColumns: List<TrackColumn> = computeVisible()
+        private set
+
+    var trackActivities: Map<String, TabActivity> = emptyMap()
+
+    fun activityFor(t: AgentTrack): TabActivity =
+        trackActivities["${t.track}|${t.owner.lowercase()}"] ?: TabActivity.CLOSED
+
+    var rows: List<AgentTrack> = emptyList()
+        set(value) {
+            field = value
+            fireTableDataChanged()
+        }
+
+    private fun computeVisible(): List<TrackColumn> =
+        TrackColumn.entries.filter { !it.hideable || it.id !in hiddenIds }
+
+    fun setColumnVisible(col: TrackColumn, visible: Boolean) {
+        if (!col.hideable) return
+        if (visible) hiddenIds.remove(col.id) else hiddenIds.add(col.id)
+        visibleColumns = computeVisible()
+        fireTableStructureChanged()
+    }
+
+    fun isColumnVisible(col: TrackColumn): Boolean = !col.hideable || col.id !in hiddenIds
+
+    override fun getRowCount(): Int = rows.size
+    override fun getColumnCount(): Int = visibleColumns.size
+    override fun getColumnName(column: Int): String = visibleColumns[column].title
+
+    override fun getValueAt(rowIndex: Int, columnIndex: Int): Any {
+        val t = rows[rowIndex]
+        return visibleColumns[columnIndex].valueOf(t, activityFor(t))
+    }
+}
+
+private class TracksPanel(private val project: Project) : JPanel(BorderLayout()) {
+    private val hiddenColsKey = "dev.monaco.agenttracks.hiddenColumns"
+    private val service = TrackService.getInstance(project)
+    private val model = TracksTableModel(loadHiddenColumns())
+    private val table = JBTable(model)
+    private val statusLabel = JBLabel(" ")
+    private val searchField = SearchTextField(false)
+    private var showArchived = false
+    private var allTracks: List<AgentTrack> = emptyList()
+    private var unsubscribe: (() -> Unit)? = null
+    private var toolbarComponentRef: JComponent? = null
+
+    private fun loadHiddenColumns(): Set<String> =
+        PropertiesComponent.getInstance()
+            .getValue(hiddenColsKey, "")
+            .split(",")
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .toSet()
+
+    private fun saveHiddenColumns() {
+        PropertiesComponent.getInstance()
+            .setValue(hiddenColsKey, model.hiddenIds.joinToString(","))
+    }
+
+    init {
+        border = JBUI.Borders.empty(2)
+
+        val actionGroup = DefaultActionGroup().apply {
+            add(iconAction("Refresh", "Reload tracks from disk", AllIcons.Actions.Refresh) { reload() })
+            add(iconAction("New Track", "Create a new track file in .agents/tracks/", AllIcons.General.Add) { createNewTrack() })
+            add(iconAction("Import Open Tabs", "Create missing track files from currently open Claude & Air tabs", AllIcons.Actions.Download) { importTabs() })
+            addSeparator()
+            add(iconAction("Open Agent Tab", "Focus or open the current owner's tab for the selected track", AllIcons.Actions.Forward) {
+                selectedTrack()?.let { focusTrack(it) }
+            })
+            add(iconAction("Switch Agent", "Assign another agent as owner, copy /handoff take and focus/open its tab", AllIcons.Actions.SwapPanels) {
+                selectedTrack()?.let { switchOwner(it) }
+            })
+            add(iconAction("Edit Track (.md)", "Open the selected track's markdown file in the editor", AllIcons.Actions.Edit) {
+                selectedTrack()?.let { TabNavigator.openTrackFile(project, it) }
+            })
+            add(iconAction("Archive / Restore", "Archive the selected track (or restore if archived)", AllIcons.Actions.MoveTo2) {
+                selectedTrack()?.let { if (it.archived) restoreTrack(it) else archiveTrack(it) }
+            })
+            addSeparator()
+            add(object : ToggleAction("Show Archived", "Include archived tracks from .agents/tracks/archive/", AllIcons.Vcs.History), DumbAware {
+                override fun isSelected(e: AnActionEvent): Boolean = showArchived
+                override fun setSelected(e: AnActionEvent, state: Boolean) {
+                    showArchived = state
+                    reload()
+                }
+            })
+            add(iconAction("Columns", "Show or hide table columns", AllIcons.General.GearPlain) {
+                showColumnsPopup(toolbarComponentRef ?: this@TracksPanel, 0, (toolbarComponentRef?.height ?: 24))
+            })
+            add(iconAction("Update Plugin", "Install latest local build of Agent Tracks in 1 click", AllIcons.Vcs.Fetch) {
+                PluginSelfUpdater.checkAndInstall(project, this@TracksPanel) { msg ->
+                    statusLabel.text = msg
+                }
+            })
+            add(iconAction("Diagnostics", "Inspect detected agent tabs and ToolWindows", AllIcons.General.InspectionsEye) { showDiagnostics() })
+        }
+
+        val toolbar = ActionManager.getInstance()
+            .createActionToolbar(ActionPlaces.TOOLWINDOW_CONTENT, actionGroup, true)
+        toolbar.layoutStrategy = ToolbarLayoutStrategy.WRAP_STRATEGY
+        toolbar.targetComponent = this
+        toolbarComponentRef = toolbar.component
+
+        table.setSelectionMode(ListSelectionModel.SINGLE_SELECTION)
+        table.autoCreateRowSorter = true
+        table.rowHeight = JBUI.scale(24)
+        table.setDefaultRenderer(Any::class.java, TrackCellRenderer(model))
+        applyColumnWidths()
+
+        table.tableHeader.addMouseListener(object : MouseAdapter() {
+            override fun mousePressed(e: MouseEvent) = maybeShowColumns(e)
+            override fun mouseReleased(e: MouseEvent) = maybeShowColumns(e)
+            private fun maybeShowColumns(e: MouseEvent) {
+                if (e.isPopupTrigger) showColumnsPopup(e.component, e.x, e.y)
+            }
+        })
+
+        table.addMouseListener(object : MouseAdapter() {
+            override fun mouseClicked(e: MouseEvent) {
+                if (e.clickCount == 2 && e.button == MouseEvent.BUTTON1) {
+                    selectedTrack()?.let { focusTrack(it) }
+                }
+            }
+
+            override fun mousePressed(e: MouseEvent) = maybeShowPopup(e)
+            override fun mouseReleased(e: MouseEvent) = maybeShowPopup(e)
+
+            private fun maybeShowPopup(e: MouseEvent) {
+                if (!e.isPopupTrigger) return
+                val row = table.rowAtPoint(e.point)
+                if (row >= 0) table.setRowSelectionInterval(row, row)
+                val track = selectedTrack() ?: return
+                buildContextMenu(track).show(e.component, e.x, e.y)
+            }
+        })
+
+        searchField.textEditor.emptyText.text = "Filter (name, owner, action, working, unread, open, closed)..."
+        searchField.addDocumentListener(object : DocumentAdapter() {
+            override fun textChanged(e: DocumentEvent) = applyFilter()
+        })
+
+        val headerPanel = JPanel(BorderLayout()).apply {
+            add(toolbar.component, BorderLayout.NORTH)
+            add(searchField, BorderLayout.SOUTH)
+        }
+
+        statusLabel.border = JBUI.Borders.empty(4, 4, 2, 4)
+
+        add(headerPanel, BorderLayout.NORTH)
+        add(JBScrollPane(table), BorderLayout.CENTER)
+        add(statusLabel, BorderLayout.SOUTH)
+
+        val tabConn = project.messageBus.connect()
+        tabConn.subscribe(FileEditorManagerListener.FILE_EDITOR_MANAGER, object : FileEditorManagerListener {
+            override fun fileOpened(source: FileEditorManager, file: VirtualFile) {
+                ApplicationManager.getApplication().invokeLater { refreshOpenIndicators() }
+            }
+
+            override fun fileClosed(source: FileEditorManager, file: VirtualFile) {
+                ApplicationManager.getApplication().invokeLater { refreshOpenIndicators() }
+            }
+        })
+
+        val pollTimer = Timer(2000) {
+            refreshOpenIndicators(onlyIfChanged = true)
+        }.apply {
+            isRepeats = true
+            start()
+        }
+
+        val trackUnsub = service.addListener {
+            ApplicationManager.getApplication().invokeLater { reload() }
+        }
+        unsubscribe = {
+            pollTimer.stop()
+            trackUnsub()
+            tabConn.disconnect()
+        }
+        reload()
+    }
+
+    private fun computeActivities(): Map<String, TabActivity> =
+        allTracks.mapNotNull { t ->
+            if (t.archived) return@mapNotNull null
+            val openTab = TabNavigator.findOpenTab(project, t) ?: return@mapNotNull null
+            // Keep session.url and session.air_id persisted whenever an open tab matches a track
+            val needsUrl = t.session.url.isBlank() && openTab.url.isNotBlank()
+            val needsAirId = t.session.airId.isBlank() && openTab.localSessionId.isNotBlank()
+            if (needsUrl || needsAirId) {
+                runCatching {
+                    TrackParser.updateSessionUrl(
+                        t.file,
+                        t.owner,
+                        if (needsUrl) openTab.url else t.session.url,
+                        if (needsAirId) openTab.localSessionId else null,
+                    )
+                }
+            }
+            "${t.track}|${t.owner.lowercase()}" to openTab.activity
+        }.toMap()
+
+    private fun refreshOpenIndicators(onlyIfChanged: Boolean = false) {
+        val next = computeActivities()
+        if (onlyIfChanged && next == model.trackActivities) return
+        model.trackActivities = next
+        applyFilter()
+    }
+
+    fun dispose() {
+        unsubscribe?.invoke()
+        unsubscribe = null
+    }
+
+    private fun applyColumnWidths() {
+        model.visibleColumns.forEachIndexed { idx, col ->
+            if (idx < table.columnModel.columnCount) {
+                table.columnModel.getColumn(idx).preferredWidth = col.preferredWidth
+            }
+        }
+    }
+
+    private fun showColumnsPopup(invoker: java.awt.Component, x: Int, y: Int) {
+        val menu = JPopupMenu()
+        for (col in TrackColumn.entries) {
+            if (!col.hideable) continue
+            val item = JCheckBoxMenuItem(col.title, model.isColumnVisible(col))
+            item.addActionListener {
+                model.setColumnVisible(col, item.isSelected)
+                saveHiddenColumns()
+                applyColumnWidths()
+            }
+            menu.add(item)
+        }
+        menu.show(invoker, x, y)
+    }
+
+    private fun iconAction(text: String, desc: String, icon: javax.swing.Icon, run: () -> Unit): AnAction =
+        object : DumbAwareAction(text, desc, icon) {
+            override fun actionPerformed(e: AnActionEvent) = run()
+        }
+
+    private fun selectedTrack(): AgentTrack? {
+        val viewRow = table.selectedRow
+        if (viewRow < 0) return null
+        val modelRow = table.convertRowIndexToModel(viewRow)
+        return model.rows.getOrNull(modelRow)
+    }
+
+    private fun reload() {
+        val dir = service.resolveTracksDir()
+        allTracks = service.loadTracks(includeArchived = showArchived)
+        model.trackActivities = computeActivities()
+        applyFilter()
+        val pathText = dir?.toString()?.replace("\\", "/") ?: "(no project path)"
+        statusLabel.text = "${model.rows.size}/${allTracks.size} track(s) in $pathText"
+    }
+
+    private fun applyFilter() {
+        val q = searchField.text.trim().lowercase()
+        model.rows = if (q.isEmpty()) {
+            allTracks
+        } else {
+            allTracks.filter { t ->
+                val act = model.activityFor(t)
+                val stateTag = when {
+                    t.archived -> "archived"
+                    act == TabActivity.NEEDS_ACTION -> "open action waiting needs-input"
+                    act == TabActivity.UNREAD -> "open unread"
+                    act == TabActivity.WORKING -> "open working processing"
+                    act == TabActivity.OPEN -> "open"
+                    else -> "closed"
+                }
+                val hay = listOf(
+                    t.track,
+                    t.title,
+                    t.owner,
+                    AgentInfo.labelFor(t.owner),
+                    t.status,
+                    stateTag,
+                    t.goal,
+                    t.worktrees.joinToString(" ") { "${it.branch} ${it.path} ${it.pr}" },
+                ).joinToString(" ").lowercase()
+                hay.contains(q)
+            }
+        }
+    }
+
+    private fun importTabs() {
+        val dir = service.resolveTracksDir() ?: return
+        val count = TabNavigator.importOpenTabs(project, dir)
+        reload()
+        statusLabel.text = if (count > 0) {
+            "Imported $count track(s) from open Claude/Air tabs."
+        } else {
+            "All open Claude/Air tabs already have track files."
+        }
+    }
+
+    private fun focusTrack(track: AgentTrack) {
+        statusLabel.text = TabNavigator.focusOrOpenForTrack(project, track)
+        refreshOpenIndicators()
+    }
+
+    private fun switchOwner(track: AgentTrack) {
+        val options = AgentInfo.KNOWN.map { it.label }.toTypedArray()
+        val currentIdx = AgentInfo.KNOWN.indexOfFirst { it.id.equals(track.owner, ignoreCase = true) }.coerceAtLeast(0)
+        val chosen = Messages.showEditableChooseDialog(
+            "Select the next owner for '${track.title}' (copies /handoff take ${track.track} to clipboard):",
+            "Switch Agent",
+            Messages.getQuestionIcon(),
+            options,
+            options[currentIdx],
+            null,
+        ) ?: return
+
+        val agentId = AgentInfo.KNOWN.firstOrNull { it.label.equals(chosen, ignoreCase = true) }?.id
+            ?: chosen.trim().lowercase()
+        val targetOpenTab = TabNavigator.findOpenTab(project, track, agentId)
+        TrackParser.updateOwner(track.file, agentId, targetOpenTab?.url ?: "")
+        val cmd = "/handoff take ${track.track}"
+        TabNavigator.copyToClipboard(cmd)
+        reload()
+        val updated = model.rows.firstOrNull { it.track == track.track }
+        val navMsg = if (updated != null && agentId != "none") {
+            TabNavigator.focusOrOpenForTrack(project, updated, runHandoffIfNew = true)
+        } else {
+            "Owner set to ${AgentInfo.labelFor(agentId)}."
+        }
+        statusLabel.text = "$navMsg | Copied: $cmd"
+    }
+
+    private fun createNewTrack() {
+        val dialog = NewTrackDialog(project)
+        if (!dialog.showAndGet()) return
+        val dir = service.resolveTracksDir() ?: return
+        val created = TrackParser.createTrack(dir, dialog.trackTitle, dialog.selectedOwner, dialog.goal)
+        reload()
+        val track = runCatching { TrackParser.parse(created) }.getOrNull()
+        if (track != null) TabNavigator.openTrackFile(project, track)
+    }
+
+    private fun buildContextMenu(track: AgentTrack): JPopupMenu = JPopupMenu().apply {
+        add(JMenuItem("Focus / Open ${AgentInfo.labelFor(track.owner)} Tab").apply {
+            addActionListener { focusTrack(track) }
+        })
+        add(JMenuItem("Switch Agent...").apply {
+            addActionListener { switchOwner(track) }
+        })
+        add(JMenuItem("Link to Active Editor Tab").apply {
+            addActionListener { linkToActiveTab(track) }
+        })
+        add(JMenuItem("Close Other Agent Tabs for '${track.title}'").apply {
+            addActionListener {
+                val n = TabNavigator.closeOtherAgentTabsForTrack(project, track)
+                statusLabel.text = "Closed $n inactive agent tab(s) for '${track.title}'."
+            }
+        })
+        addSeparator()
+        add(JMenuItem("Copy '/handoff save ${track.track}'").apply {
+            addActionListener {
+                TabNavigator.copyToClipboard("/handoff save ${track.track}")
+                statusLabel.text = "Copied '/handoff save ${track.track}'"
+            }
+        })
+        add(JMenuItem("Copy '/handoff take ${track.track}'").apply {
+            addActionListener {
+                TabNavigator.copyToClipboard("/handoff take ${track.track}")
+                statusLabel.text = "Copied '/handoff take ${track.track}'"
+            }
+        })
+        addSeparator()
+        add(JMenuItem("Open Track File (.md)").apply {
+            addActionListener { TabNavigator.openTrackFile(project, track) }
+        })
+        if (track.archived) {
+            add(JMenuItem("Restore Track").apply {
+                addActionListener { restoreTrack(track) }
+            })
+        } else {
+            add(JMenuItem("Rename Track...").apply {
+                addActionListener { renameTrack(track) }
+            })
+            add(JMenuItem("Archive Track").apply {
+                addActionListener { archiveTrack(track) }
+            })
+        }
+        add(JMenuItem("Delete Track...").apply {
+            addActionListener { deleteTrack(track) }
+        })
+    }
+
+    private fun restoreTrack(track: AgentTrack) {
+        val dir = service.resolveTracksDir() ?: return
+        val dest = dir.resolve("${track.track}.md")
+        Files.move(track.file, dest, StandardCopyOption.REPLACE_EXISTING)
+        reload()
+        statusLabel.text = "Restored '${track.title}' from archive."
+    }
+
+    private fun linkToActiveTab(track: AgentTrack) {
+        val vf = FileEditorManager.getInstance(project).selectedFiles.firstOrNull()
+        if (vf == null) {
+            statusLabel.text = "No active editor tab to link."
+            return
+        }
+        val agent = TabNavigator.detectAgent(vf)
+        if (agent == null) {
+            statusLabel.text = "Active tab '${vf.presentableName}' is not an agent session."
+            return
+        }
+        val localId = TabNavigator.extractLocalSessionId(vf)
+        TrackParser.updateOwner(track.file, agent, vf.url)
+        if (localId.isNotBlank()) {
+            TrackParser.updateSessionUrl(track.file, agent, vf.url, localId)
+        }
+        reload()
+        statusLabel.text = "Linked '${track.title}' to ${AgentInfo.labelFor(agent)} tab '${vf.presentableName}'."
+    }
+
+    private fun renameTrack(track: AgentTrack) {
+        val newTitle = Messages.showInputDialog(
+            project,
+            "New title for track '${track.title}':",
+            "Rename Track",
+            Messages.getQuestionIcon(),
+            track.title,
+            null,
+        )?.trim()
+        if (newTitle.isNullOrBlank() || newTitle == track.title) return
+        val target = TrackParser.renameTrack(track.file, newTitle)
+        reload()
+        statusLabel.text = "Renamed track to '$newTitle' (${target.fileName})."
+    }
+
+    private fun archiveTrack(track: AgentTrack) {
+        val dir = service.resolveTracksDir() ?: return
+        val archiveDir = dir.resolve("archive")
+        Files.createDirectories(archiveDir)
+        val dest = archiveDir.resolve("${track.track}-${LocalDate.now()}.md")
+        Files.move(track.file, dest, StandardCopyOption.REPLACE_EXISTING)
+        reload()
+        statusLabel.text = "Archived '${track.title}' to archive/${dest.fileName}."
+    }
+
+    private fun deleteTrack(track: AgentTrack) {
+        val answer = Messages.showYesNoDialog(
+            project,
+            "Delete track file '${track.file.fileName}'? This does not close tabs or remove git worktrees.",
+            "Delete Track",
+            Messages.getWarningIcon(),
+        )
+        if (answer != Messages.YES) return
+        Files.deleteIfExists(track.file)
+        reload()
+        statusLabel.text = "Deleted track '${track.title}'."
+    }
+
+    private fun showDiagnostics() {
+        val text = TabNavigator.collectDiagnostics(project)
+        DiagnosticsDialog(project, text).show()
+    }
+}
+
+private class TrackCellRenderer(private val model: TracksTableModel) : DefaultTableCellRenderer() {
+    private val actionColor = JBColor(Color(0xC66900), Color(0xFFAB40))
+    private val unreadColor = JBColor(Color(0x1976D2), Color(0x64B5F6))
+    private val workingColor = JBColor(Color(0x2E7D32), Color(0x81C784))
+    private val closedColor = JBColor.GRAY
+
+    override fun getTableCellRendererComponent(
+        table: JTable,
+        value: Any?,
+        isSelected: Boolean,
+        hasFocus: Boolean,
+        row: Int,
+        column: Int,
+    ): Component {
+        val c = super.getTableCellRendererComponent(table, value, isSelected, hasFocus, row, column)
+        val modelRow = table.convertRowIndexToModel(row)
+        val track = model.rows.getOrNull(modelRow) ?: return c
+        val col = model.visibleColumns.getOrNull(column) ?: return c
+        val activity = model.activityFor(track)
+
+        if (!isSelected) {
+            foreground = when {
+                track.archived -> closedColor
+                activity == TabActivity.NEEDS_ACTION && (col == TrackColumn.TRACK || col == TrackColumn.ACTIVITY) -> actionColor
+                activity == TabActivity.UNREAD && col == TrackColumn.ACTIVITY -> unreadColor
+                activity == TabActivity.WORKING && col == TrackColumn.ACTIVITY -> workingColor
+                activity == TabActivity.CLOSED && (col == TrackColumn.OWNER || col == TrackColumn.ACTIVITY) -> closedColor
+                else -> table.foreground
+            }
+        }
+        font = if (!track.archived && activity == TabActivity.NEEDS_ACTION && (col == TrackColumn.TRACK || col == TrackColumn.ACTIVITY)) {
+            table.font.deriveFont(Font.BOLD)
+        } else {
+            table.font
+        }
+        return c
+    }
+}
+
+private class NewTrackDialog(project: Project) : DialogWrapper(project) {
+    private val titleField = JBTextField()
+    private val ownerBox = ComboBox(AgentInfo.KNOWN.map { it.label }.toTypedArray())
+    private val goalField = JBTextField()
+
+    val trackTitle: String get() = titleField.text.trim()
+    val selectedOwner: String
+        get() = AgentInfo.KNOWN.getOrNull(ownerBox.selectedIndex)?.id ?: "none"
+    val goal: String get() = goalField.text.trim()
+
+    init {
+        title = "New Agent Track"
+        init()
+    }
+
+    override fun createCenterPanel(): JComponent = FormBuilder.createFormBuilder()
+        .addLabeledComponent("Title (e.g. Features):", titleField)
+        .addLabeledComponent("Initial owner:", ownerBox)
+        .addLabeledComponent("Goal:", goalField)
+        .panel.apply { preferredSize = Dimension(380, 120) }
+
+    override fun getPreferredFocusedComponent(): JComponent = titleField
+}
+
+private class DiagnosticsDialog(project: Project, private val report: String) : DialogWrapper(project) {
+    init {
+        title = "Agent Tracks - Runtime Diagnostics"
+        setOKButtonText("Copy & Close")
+        init()
+    }
+
+    override fun createCenterPanel(): JComponent {
+        val area = JBTextArea(report).apply {
+            isEditable = false
+            lineWrap = false
+        }
+        return JBScrollPane(area).apply {
+            preferredSize = Dimension(760, 480)
+        }
+    }
+
+    override fun doOKAction() {
+        TabNavigator.copyToClipboard(report)
+        super.doOKAction()
+    }
+}
