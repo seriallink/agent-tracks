@@ -188,6 +188,9 @@ private class TracksPanel(private val project: Project) : JPanel(BorderLayout())
             add(iconAction("Switch Agent", "Assign another agent as owner, copy /handoff take and focus/open its tab", AllIcons.Actions.SwapPanels) {
                 selectedTrack()?.let { switchOwner(it) }
             })
+            add(iconAction("Link to Active Editor Tab", "Bind the selected track to the currently focused agent tab", AllIcons.Ide.Link) {
+                selectedTrack()?.let { linkToActiveTab(it) }
+            })
             add(iconAction("Edit Track (.md)", "Open the selected track's markdown file in the editor", AllIcons.Actions.Edit) {
                 selectedTrack()?.let { TabNavigator.openTrackFile(project, it) }
             })
@@ -499,54 +502,53 @@ private class TracksPanel(private val project: Project) : JPanel(BorderLayout())
         }
     }
 
-    private fun buildContextMenu(track: AgentTrack): JPopupMenu = JPopupMenu().apply {
-        add(JMenuItem("Focus / Open ${AgentInfo.labelFor(track.owner)} Tab").apply {
-            addActionListener { focusTrack(track) }
-        })
-        add(JMenuItem("Switch Agent...").apply {
-            addActionListener { switchOwner(track) }
-        })
-        add(JMenuItem("Link to Active Editor Tab").apply {
-            addActionListener { linkToActiveTab(track) }
-        })
-        add(JMenuItem("Close Other Agent Tabs for '${track.title}'").apply {
-            addActionListener {
+    private fun buildContextMenu(track: AgentTrack): JPopupMenu {
+        val group = DefaultActionGroup().apply {
+            add(iconAction("Focus / Open ${AgentInfo.labelFor(track.owner)} Tab", "", AllIcons.Actions.Forward) {
+                focusTrack(track)
+            })
+            add(iconAction("Switch Agent...", "", AllIcons.Actions.SwapPanels) {
+                switchOwner(track)
+            })
+            add(iconAction("Link to Active Editor Tab", "", AllIcons.Ide.Link) {
+                linkToActiveTab(track)
+            })
+            add(iconAction("Close Other Agent Tabs for '${track.title}'", "", AllIcons.Actions.Close) {
                 val n = TabNavigator.closeOtherAgentTabsForTrack(project, track)
                 statusLabel.text = "Closed $n inactive agent tab(s) for '${track.title}'."
-            }
-        })
-        addSeparator()
-        add(JMenuItem("Copy '/handoff save ${track.track}'").apply {
-            addActionListener {
+            })
+            addSeparator()
+            add(iconAction("Copy '/handoff save ${track.track}'", "", AllIcons.Actions.Copy) {
                 TabNavigator.copyToClipboard("/handoff save ${track.track}")
                 statusLabel.text = "Copied '/handoff save ${track.track}'"
-            }
-        })
-        add(JMenuItem("Copy '/handoff take ${track.track}'").apply {
-            addActionListener {
+            })
+            add(iconAction("Copy '/handoff take ${track.track}'", "", AllIcons.Actions.Copy) {
                 TabNavigator.copyToClipboard("/handoff take ${track.track}")
                 statusLabel.text = "Copied '/handoff take ${track.track}'"
+            })
+            addSeparator()
+            add(iconAction("Open Track File (.md)", "", AllIcons.Actions.Edit) {
+                TabNavigator.openTrackFile(project, track)
+            })
+            if (track.archived) {
+                add(iconAction("Restore Track", "", AllIcons.Actions.Undo) {
+                    restoreTrack(track)
+                })
+            } else {
+                add(iconAction("Rename Track...", "", AllIcons.Actions.EditSource) {
+                    renameTrack(track)
+                })
+                add(iconAction("Archive Track", "", AllIcons.Actions.MoveTo2) {
+                    archiveTrack(track)
+                })
             }
-        })
-        addSeparator()
-        add(JMenuItem("Open Track File (.md)").apply {
-            addActionListener { TabNavigator.openTrackFile(project, track) }
-        })
-        if (track.archived) {
-            add(JMenuItem("Restore Track").apply {
-                addActionListener { restoreTrack(track) }
-            })
-        } else {
-            add(JMenuItem("Rename Track...").apply {
-                addActionListener { renameTrack(track) }
-            })
-            add(JMenuItem("Archive Track").apply {
-                addActionListener { archiveTrack(track) }
+            add(iconAction("Delete Track...", "", AllIcons.Actions.GC) {
+                deleteTrack(track)
             })
         }
-        add(JMenuItem("Delete Track...").apply {
-            addActionListener { deleteTrack(track) }
-        })
+        return ActionManager.getInstance()
+            .createActionPopupMenu(ActionPlaces.TOOLWINDOW_POPUP, group)
+            .component
     }
 
     private fun restoreTrack(track: AgentTrack) {
