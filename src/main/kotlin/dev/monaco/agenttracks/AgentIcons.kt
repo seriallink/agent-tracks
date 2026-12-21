@@ -5,8 +5,11 @@ import com.intellij.openapi.actionSystem.ActionPlaces
 import com.intellij.openapi.actionSystem.ActionUiKind
 import com.intellij.openapi.actionSystem.AnActionEvent
 import com.intellij.openapi.actionSystem.impl.SimpleDataContext
+import com.intellij.openapi.fileEditor.FileEditorManager
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.IconLoader
+import com.intellij.openapi.wm.ToolWindowManager
+import com.intellij.util.IconUtil
 import java.util.concurrent.ConcurrentHashMap
 import javax.swing.Icon
 
@@ -43,9 +46,76 @@ internal object AgentIcons {
         if (now - lastProbeMs < 5_000L) return
         lastProbeMs = now
 
+        // 1. Probe Air's own AgentThreadRowIconProvider (exact monochrome icons used in Agent Sessions)
+        probeFromRowIconProvider(project)
+
+        // 2. Supplement from any currently open Air editor tabs via public IconUtil.getIcon API
         runCatching {
-            val action = ActionManager.getInstance().getAction("AgentThreads.MainToolbar.NewThread") ?: return
-            val picker = getFieldUpHierarchy(action, "picker") ?: return
+            val fem = FileEditorManager.getInstance(project)
+            for (vf in fem.openFiles) {
+                if (!vf.url.lowercase().startsWith("agent-thread-view://")) continue
+                val agent = TabNavigator.detectAgent(vf) ?: continue
+                if (agent in setOf("claude", "codex", "antigravity", "copilot") && !liveIcons.containsKey(agent)) {
+                    val icon = runCatching { IconUtil.getIcon(vf, 0, project) }.getOrNull()
+                    if (icon != null) liveIcons[agent] = icon
+                }
+            }
+        }
+    }
+
+    private fun probeFromRowIconProvider(project: Project) {
+        runCatching {
+            val tw = ToolWindowManager.getInstance(project).getToolWindow("air.threads") ?: return
+            val panel = tw.contentManagerIfCreated?.contents?.firstOrNull()?.component ?: return
+            val airCl = panel.javaClass.classLoader
+
+            val providerCls = airCl.loadClass("com.intellij.air.frontend.session.toolwindow.ui.AgentThreadRowIconProvider")
+            val provider = providerCls.getConstructor().newInstance()
+            val activityCls = airCl.loadClass("com.intellij.air.shared.core.AgentSessionActivity")
+            val readyActivity = activityCls.enumConstants.firstOrNull { it.toString() == "READY" }
+                ?: activityCls.enumConstants.first()
+            val iconMethod = providerCls.methods.firstOrNull {
+                it.name.startsWith("icon-") &&
+                    it.parameterCount == 2 &&
+                    it.parameterTypes[0] == String::class.java &&
+                    it.parameterTypes[1] == activityCls
+            } ?: return
+
+            // Discover real raw agentIds from Air's NewThread picker & known defaults
+            val rawIdsByCanonical = linkedMapOf(
+                "claude" to mutableListOf("claude", "claude-code"),
+                "codex" to mutableListOf("codex"),
+                "copilot" to mutableListOf("acp.registry.github-copilot", "copilot"),
+                "antigravity" to mutableListOf(
+                    "acp.dynamic.6163702e72656769737472792e616e7469677261766974792d616370",
+                    "acp.registry.antigravity-acp",
+                    "antigravity",
+                ),
+            )
+
+            // Prepend live agentIds discovered from Air's picker so dynamic ACP ids always match
+            collectPickerRawAgentIds(project).forEach { (canonical, rawId) ->
+                rawIdsByCanonical[canonical]?.add(0, rawId)
+            }
+
+            for ((canonical, rawIds) in rawIdsByCanonical) {
+                if (liveIcons.containsKey(canonical)) continue
+                for (rawId in rawIds.distinct()) {
+                    val icon = runCatching { iconMethod.invoke(provider, rawId, readyActivity) as? Icon }.getOrNull()
+                    if (icon != null) {
+                        liveIcons[canonical] = icon
+                        break
+                    }
+                }
+            }
+        }
+    }
+
+    private fun collectPickerRawAgentIds(project: Project): List<Pair<String, String>> {
+        val result = mutableListOf<Pair<String, String>>()
+        runCatching {
+            val action = ActionManager.getInstance().getAction("AgentThreads.MainToolbar.NewThread") ?: return result
+            val picker = getFieldUpHierarchy(action, "picker") ?: return result
             val event = AnActionEvent.createEvent(
                 action,
                 SimpleDataContext.getProjectContext(project),
@@ -55,9 +125,9 @@ internal object AgentIcons {
                 null,
             )
             val snapshot = picker.javaClass.getMethod("resolveSnapshot", AnActionEvent::class.java)
-                .invoke(picker, event) ?: return
-            val pickerState = snapshot.javaClass.getMethod("getPickerState").invoke(snapshot) ?: return
-            val rows = pickerState.javaClass.getField("rows").get(pickerState) as? List<*> ?: return
+                .invoke(picker, event) ?: return result
+            val pickerState = snapshot.javaClass.getMethod("getPickerState").invoke(snapshot) ?: return result
+            val rows = pickerState.javaClass.getField("rows").get(pickerState) as? List<*> ?: return result
 
             for (row in rows) {
                 if (row == null) continue
@@ -68,45 +138,19 @@ internal object AgentIcons {
                     p.javaClass.methods.firstOrNull { it.name.startsWith("getAgentId") && it.parameterCount == 0 }
                         ?.invoke(p)?.toString()
                 }.orEmpty()
+                if (rawAgentId.isBlank()) continue
                 val hay = "$text $rawAgentId".lowercase()
                 val canonical = when {
+                    hay.contains("claude") -> "claude"
                     hay.contains("codex") -> "codex"
+                    hay.contains("antigravity") -> "antigravity"
                     hay.contains("copilot") -> "copilot"
                     else -> continue
                 }
-                val icon = extractIcon(row) ?: profile?.let { extractIcon(it) }
-                if (icon != null) {
-                    liveIcons[canonical] = icon
-                }
+                result.add(canonical to rawAgentId)
             }
         }
-    }
-
-    private fun extractIcon(obj: Any): Icon? {
-        runCatching {
-            val field = obj.javaClass.fields.firstOrNull { Icon::class.java.isAssignableFrom(it.type) }
-            if (field != null) (field.get(obj) as? Icon)?.let { return it }
-        }
-        runCatching {
-            var cls: Class<*>? = obj.javaClass
-            while (cls != null) {
-                val df = cls.declaredFields.firstOrNull { Icon::class.java.isAssignableFrom(it.type) }
-                if (df != null) {
-                    df.isAccessible = true
-                    (df.get(obj) as? Icon)?.let { return it }
-                }
-                cls = cls.superclass
-            }
-        }
-        runCatching {
-            val method = obj.javaClass.methods.firstOrNull {
-                it.parameterCount == 0 &&
-                    Icon::class.java.isAssignableFrom(it.returnType) &&
-                    it.name.contains("icon", ignoreCase = true)
-            }
-            if (method != null) (method.invoke(obj) as? Icon)?.let { return it }
-        }
-        return null
+        return result
     }
 
     private fun getFieldUpHierarchy(obj: Any, fieldName: String): Any? {
