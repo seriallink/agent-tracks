@@ -302,8 +302,17 @@ object TabNavigator {
             "claude" -> {
                 val beforeFiles = fem.openFiles.toSet()
                 if (invokeActionById(project, "ClaudeCode.NewTab")) {
-                    scheduleClaudeTabSync(project, track, beforeFiles)
-                    "Opened new Claude Code tab '${track.title}'. Press Ctrl+V + Enter to run '$resumeCmd'."
+                    val promptToSend = if (runHandoffIfNew) {
+                        "$resumeCmd — reply in the track's language with the full structured summary inline " +
+                            "(Goal, Repo/Worktrees/PRs, Done and verified, Next steps, Pending decisions, Do not repeat) " +
+                            "and preserve existing track notes."
+                    } else null
+                    scheduleClaudeTabSync(project, track, beforeFiles, promptToSend)
+                    if (promptToSend != null) {
+                        "Opened Claude Code tab '${track.title}' and sending '$resumeCmd'."
+                    } else {
+                        "Opened new Claude Code tab '${track.title}'. Copied '$resumeCmd'."
+                    }
                 } else {
                     ToolWindowManager.getInstance(project).getToolWindow("Claude Sessions")?.activate(null, true)
                     "Activated Claude Sessions. Copied '$resumeCmd'."
@@ -677,16 +686,22 @@ object TabNavigator {
 
     /**
      * After invoking `ClaudeCode.NewTab`, captures the newly opened `ClaudeCodeVirtualFile`,
-     * saves its `claude-code://` URL, and keeps its display name set to `track.title` for 15 seconds
-     * while the webview finishes initializing.
+     * saves its `claude-code://` URL, keeps its display name set to `track.title` while the webview
+     * initializes, and (when `initialPrompt` is set) injects and submits the prompt via JCEF once loaded.
      */
-    private fun scheduleClaudeTabSync(project: Project, track: AgentTrack, beforeFiles: Set<VirtualFile>) {
+    private fun scheduleClaudeTabSync(
+        project: Project,
+        track: AgentTrack,
+        beforeFiles: Set<VirtualFile>,
+        initialPrompt: String? = null,
+    ) {
         var trackedVf: VirtualFile? = null
         var urlSaved = false
+        var promptDispatched = initialPrompt.isNullOrBlank()
         val startedAt = System.currentTimeMillis()
         val timer = Timer(800, null)
         timer.addActionListener {
-            if (project.isDisposed || System.currentTimeMillis() - startedAt > 15_000L) {
+            if (project.isDisposed || System.currentTimeMillis() - startedAt > 20_000L) {
                 timer.stop()
                 return@addActionListener
             }
@@ -706,10 +721,92 @@ object TabNavigator {
             if (!vf.presentableName.trim().equals(track.title, ignoreCase = false)) {
                 renameClaudeTab(project, vf, track.title)
             }
+            if (!promptDispatched && !initialPrompt.isNullOrBlank()) {
+                if (trySendPromptToClaudeTab(project, vf, initialPrompt)) {
+                    promptDispatched = true
+                }
+            }
         }
-        timer.initialDelay = 300
+        timer.initialDelay = 400
         timer.isRepeats = true
         timer.start()
+    }
+
+    /**
+     * Sends a prompt to a loaded `swttch` (`ClaudeCodeFileEditor`) JCEF webview once the page is ready.
+     * Uses a DOM guard (`window.__agentTracksSent`) so the prompt is never submitted twice.
+     */
+    private fun trySendPromptToClaudeTab(project: Project, vf: VirtualFile, prompt: String): Boolean {
+        return runCatching {
+            val editors = FileEditorManager.getInstance(project).getEditors(vf)
+            val editor = editors.firstOrNull { it.javaClass.name.contains("ClaudeCodeFileEditor") } ?: return false
+            val panel = runCatching {
+                val m = editor.javaClass.getDeclaredMethod("getPanel")
+                m.isAccessible = true
+                m.invoke(editor)
+            }.getOrNull() ?: return false
+
+            val holder = getDeclaredFieldUpHierarchy(panel, "holder") ?: return false
+            val isLoaded = runCatching {
+                holder.javaClass.getMethod("isLoaded").invoke(holder) as? Boolean
+            }.getOrDefault(false) ?: false
+            if (!isLoaded) return false
+
+            val jbBrowser = holder.javaClass.getMethod("getBrowser").invoke(holder) ?: return false
+            val cefBrowser = jbBrowser.javaClass.getMethod("getCefBrowser").invoke(jbBrowser) ?: return false
+            val execJs = cefBrowser.javaClass.getMethod(
+                "executeJavaScript",
+                String::class.java,
+                String::class.java,
+                Int::class.javaPrimitiveType,
+            )
+
+            val escaped = prompt
+                .replace("\\", "\\\\")
+                .replace("\"", "\\\"")
+                .replace("\n", "\\n")
+                .replace("\r", "")
+            val js = """
+                (function() {
+                  if (window.__agentTracksSent) return;
+                  var promptText = "$escaped";
+                  var tries = 0;
+                  function attempt() {
+                    if (window.__agentTracksSent) return;
+                    var el = document.querySelector('textarea:not([disabled]), [contenteditable="true"][role="textbox"], div[contenteditable="true"]');
+                    if (!el) {
+                      if (++tries < 25) setTimeout(attempt, 300);
+                      return;
+                    }
+                    window.__agentTracksSent = true;
+                    el.focus();
+                    if (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT') {
+                      var setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value');
+                      if (setter && setter.set) setter.set.call(el, promptText);
+                      else el.value = promptText;
+                      el.dispatchEvent(new Event('input', { bubbles: true }));
+                    } else {
+                      document.execCommand('selectAll', false, null);
+                      document.execCommand('insertText', false, promptText);
+                    }
+                    setTimeout(function() {
+                      var btn = document.querySelector('button[type="submit"]:not([disabled]), button[aria-label*="Send" i]:not([disabled]), button[title*="Send" i]:not([disabled])');
+                      if (btn) {
+                        btn.click();
+                      } else {
+                        el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true }));
+                      }
+                    }, 250);
+                  }
+                  attempt();
+                })();
+            """.trimIndent()
+
+            execJs.invoke(cefBrowser, js, "", 0)
+            true
+        }.onFailure { err ->
+            LOG.warn("AgentTracks: trySendPromptToClaudeTab failed", err)
+        }.getOrDefault(false)
     }
 
     /**
