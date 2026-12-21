@@ -319,15 +319,18 @@ private class TracksPanel(private val project: Project) : JPanel(BorderLayout())
                     )
                 }
             }
-            // Automatically restore track title if an Air agent renamed it (e.g. '/handoff take fixes' or 'Take fixes handoff')
-            val isAirTab = openTab.agent in setOf("codex", "antigravity", "copilot", "air")
-            if (isAirTab && !openTab.title.equals(t.title, ignoreCase = false)) {
+            // Automatically restore track title if an Air or Claude tab renamed itself away from track.title
+            if (!openTab.title.equals(t.title, ignoreCase = false)) {
                 val now = System.currentTimeMillis()
                 val key = openTab.localSessionId.ifBlank { openTab.url }
                 val last = lastAutoRenameMs[key] ?: 0L
                 if (now - last > 10_000L) {
                     lastAutoRenameMs[key] = now
-                    TabNavigator.renameAirSessionIfSupported(project, openTab.file, t.title)
+                    if (openTab.agent == "claude") {
+                        TabNavigator.renameClaudeTab(project, openTab.file, t.title)
+                    } else if (openTab.agent in setOf("codex", "antigravity", "copilot", "air")) {
+                        TabNavigator.renameAirSessionIfSupported(project, openTab.file, t.title)
+                    }
                 }
             }
             "${t.track}|${t.owner.lowercase()}" to openTab.activity

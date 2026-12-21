@@ -669,26 +669,43 @@ object TabNavigator {
         }
     }
 
+    fun renameClaudeTab(project: Project, vf: VirtualFile, newTitle: String) {
+        if (newTitle.isBlank()) return
+        applyTrackTitleIfSupported(vf, newTitle)
+        runCatching { FileEditorManagerEx.getInstanceEx(project).updateFilePresentation(vf) }
+    }
+
     /**
      * After invoking `ClaudeCode.NewTab`, captures the newly opened `ClaudeCodeVirtualFile`,
-     * sets its display name to `track.title`, refreshes the tab presentation, and saves its `claude-code://` URL.
+     * saves its `claude-code://` URL, and keeps its display name set to `track.title` for 15 seconds
+     * while the webview finishes initializing.
      */
     private fun scheduleClaudeTabSync(project: Project, track: AgentTrack, beforeFiles: Set<VirtualFile>) {
-        var attempts = 0
-        val timer = Timer(400, null)
+        var trackedVf: VirtualFile? = null
+        var urlSaved = false
+        val startedAt = System.currentTimeMillis()
+        val timer = Timer(800, null)
         timer.addActionListener {
-            attempts++
-            if (project.isDisposed || attempts > 15) {
+            if (project.isDisposed || System.currentTimeMillis() - startedAt > 15_000L) {
                 timer.stop()
                 return@addActionListener
             }
             val openFiles = FileEditorManager.getInstance(project).openFiles
-            val newVf = openFiles.firstOrNull { it !in beforeFiles && detectAgent(it) == "claude" }
-                ?: return@addActionListener
-            applyTrackTitleIfSupported(newVf, track.title)
-            runCatching { FileEditorManagerEx.getInstanceEx(project).updateFilePresentation(newVf) }
-            runCatching { TrackParser.updateSessionUrl(track.file, "claude", newVf.url) }
-            timer.stop()
+            if (trackedVf == null) {
+                trackedVf = openFiles.firstOrNull { it !in beforeFiles && detectAgent(it) == "claude" }
+            }
+            val vf = trackedVf ?: return@addActionListener
+            if (vf !in openFiles) {
+                timer.stop()
+                return@addActionListener
+            }
+            if (!urlSaved && vf.url.isNotBlank()) {
+                runCatching { TrackParser.updateSessionUrl(track.file, "claude", vf.url) }
+                urlSaved = true
+            }
+            if (!vf.presentableName.trim().equals(track.title, ignoreCase = false)) {
+                renameClaudeTab(project, vf, track.title)
+            }
         }
         timer.initialDelay = 300
         timer.isRepeats = true
