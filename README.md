@@ -64,3 +64,26 @@ This produces `build/distributions/agent-tracks-<version>.zip` and
 2. Optional (for 1-click updates): **Settings -> Plugins -> Gear icon -> Manage
    Plugin Repositories...** and add
    `file:///path/to/agent-tracks/build/distributions/updatePlugins.xml`.
+
+## Companion `/handoff` skill
+
+This repository includes the companion `/handoff` skill in [`skill/handoff/`](skill/handoff/)
+(`SKILL.md` and `sessions.mjs`), which teaches Claude Code, Codex, Antigravity,
+and GitHub Copilot how to save, claim, and summarize `.agents/tracks/*.md`
+files.
+
+Install it globally so it is available in every project:
+
+- **macOS / Linux:**
+  ```sh
+  mkdir -p ~/.agents/skills
+  ln -s /path/to/agent-tracks/skill/handoff ~/.agents/skills/handoff
+  ```
+- **Windows (PowerShell):**
+  ```powershell
+  New-Item -ItemType Directory -Force "$HOME\.agents\skills" | Out-Null
+  New-Item -ItemType Junction -Path "$HOME\.agents\skills\handoff" -Target "C:\path\to\agent-tracks\skill\handoff"
+  ```
+
+Requires Node.js 18+ for `sessions.mjs`. Add `.agents/tracks/` to your global
+gitignore (`git config --global core.excludesFile`) so track files stay local.
