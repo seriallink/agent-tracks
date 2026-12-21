@@ -124,7 +124,9 @@ Create or update `<tracksDir>/<slug>.md`:
 5. Update the track file frontmatter: set `owner` to your own agent id,
    `session.agent` to your id, `status: active`, and refresh `updated_at`.
    Preserve `session.url` and `session.air_id` if already present (do not clear
-   them to `""`).
+   them to `""`). **Never overwrite or shorten existing body content** in the
+   track file during `take` — keep all existing notes intact; only populate the
+   body sections if they are empty or still have placeholder/import text.
 6. Reply with a **full inline handoff summary** in the user's language
    (matching the track file or previous session, e.g. Portuguese if they are in
    Portuguese). **NEVER** reply with a meta one-liner like "Claimed the track

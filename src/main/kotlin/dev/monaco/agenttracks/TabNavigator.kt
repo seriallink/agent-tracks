@@ -312,12 +312,15 @@ object TabNavigator {
                     ToolWindowManager.getInstance(project).getToolWindow("air.threads")?.activate(null, true)
                     return "'${track.title}' (${AgentInfo.labelFor(owner)}) not linked yet — open it once in Agent Sessions to link."
                 }
+                val launchPrompt = "$resumeCmd — reply in the track's language with the full structured summary inline " +
+                    "(Goal, Repo/Worktrees/PRs, Done and verified, Next steps, Pending decisions, Do not repeat) " +
+                    "and preserve existing track notes."
                 val beforeFiles = fem.openFiles.toSet()
                 val launched = launchAirSessionForAgent(
                     project = project,
                     owner = owner,
                     trackTitle = track.title,
-                    initialPrompt = resumeCmd,
+                    initialPrompt = launchPrompt,
                 )
                 if (launched != null) {
                     scheduleAirTabSync(project, track, beforeFiles)
