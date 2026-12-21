@@ -32,8 +32,8 @@ data class AgentUsageReport(
 
 object UsageService {
     const val CLAUDE_URL = "https://claude.ai/settings/usage"
-    const val CODEX_URL = "https://chatgpt.com/codex/settings/usage"
-    const val ANTIGRAVITY_URL = "https://antigravity.google/"
+    const val CODEX_URL = "https://chatgpt.com/settings/usage?tab=overview"
+    const val ANTIGRAVITY_URL = "https://antigravity.google.com/remote?settingsOpen=true&settingsScreen=Models"
     const val COPILOT_URL = "https://github.com/settings/billing/premium_requests_usage"
 
     private val DATE_FMT = DateTimeFormatter.ofPattern("MMM d, HH:mm", Locale.US)
