@@ -431,7 +431,7 @@ function tracks() {
   const loadDir = (dir, archived) => {
     if (!fs.existsSync(dir)) return;
     for (const f of fs.readdirSync(dir)) {
-      if (!f.endsWith(".md") || f.toLowerCase() === "readme.md") continue;
+      if (!f.endsWith(".md") || f.toLowerCase() === "readme.md" || f.toLowerCase().endsWith(".context.md")) continue;
       list.push(parseTrackFile(path.join(dir, f), archived));
     }
   };

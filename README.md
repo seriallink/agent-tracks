@@ -22,9 +22,10 @@ track, its current owner, live activity, and linked git worktrees.
   Code and JetBrains Air.
 - **One-click navigation & handoff:**
   - Double-click a track to focus its open tab or reopen the linked session.
-  - **Switch Agent** updates the track owner, launches the target agent with
-    `/handoff take <track>`, and renames the Air session tab back to the track
-    title.
+  - **Switch Agent** automatically exports the recent conversation turns from
+    the outgoing agent's local session log into `.agents/tracks/<slug>.context.md`,
+    updates the track owner, closes the old tab, launches the target agent with
+    `/handoff take <track>`, and renames the tab back to the track title.
   - **Link to Active Editor Tab** binds any track to the currently focused agent
     session tab.
 - **Search, archive & customizable columns:** filter by name, owner, status,

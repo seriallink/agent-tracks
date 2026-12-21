@@ -247,7 +247,12 @@ object TabNavigator {
         track.track.takeIf { it.isNotBlank() },
     ).map { it.lowercase() }.distinct()
 
-    fun focusOrOpenForTrack(project: Project, track: AgentTrack, runHandoffIfNew: Boolean = false): String {
+    fun focusOrOpenForTrack(
+        project: Project,
+        track: AgentTrack,
+        runHandoffIfNew: Boolean = false,
+        contextFile: Path? = null,
+    ): String {
         val fem = FileEditorManager.getInstance(project)
         val owner = track.owner.lowercase()
 
@@ -296,17 +301,19 @@ object TabNavigator {
 
         // 3. No existing tab for this owner -> copy resume command & open a new tab for that agent
         val resumeCmd = "/handoff take ${track.track}"
-        copyToClipboard(resumeCmd)
+        val contextHint = contextFile?.let {
+            " First read `${it.toString().replace("\\", "/")}` (recent turns exported from the previous agent) so you continue directly from the real conversation."
+        }.orEmpty()
+        val richHandoffPrompt = "$resumeCmd —$contextHint Reply in the conversation's language with the full structured summary inline " +
+            "(Goal, Repo/Worktrees/PRs, Done and verified, Next steps, Pending decisions, Do not repeat) " +
+            "and preserve existing track notes."
+        copyToClipboard(if (contextFile != null) richHandoffPrompt else resumeCmd)
 
         return when (owner) {
             "claude" -> {
                 val beforeFiles = fem.openFiles.toSet()
                 if (openNewClaudeTab(project)) {
-                    val promptToSend = if (runHandoffIfNew) {
-                        "$resumeCmd — reply in the track's language with the full structured summary inline " +
-                            "(Goal, Repo/Worktrees/PRs, Done and verified, Next steps, Pending decisions, Do not repeat) " +
-                            "and preserve existing track notes."
-                    } else null
+                    val promptToSend = if (runHandoffIfNew) richHandoffPrompt else null
                     scheduleClaudeTabSync(project, track, beforeFiles, promptToSend)
                     if (promptToSend != null) {
                         "Opened Claude Code tab '${track.title}' and sending '$resumeCmd'."
@@ -323,15 +330,12 @@ object TabNavigator {
                     ToolWindowManager.getInstance(project).getToolWindow("air.threads")?.activate(null, true)
                     return "'${track.title}' (${AgentInfo.labelFor(owner)}) not linked yet — open it once in Agent Sessions to link."
                 }
-                val launchPrompt = "$resumeCmd — reply in the track's language with the full structured summary inline " +
-                    "(Goal, Repo/Worktrees/PRs, Done and verified, Next steps, Pending decisions, Do not repeat) " +
-                    "and preserve existing track notes."
                 val beforeFiles = fem.openFiles.toSet()
                 val launched = launchAirSessionForAgent(
                     project = project,
                     owner = owner,
                     trackTitle = track.title,
-                    initialPrompt = launchPrompt,
+                    initialPrompt = richHandoffPrompt,
                 )
                 if (launched != null) {
                     scheduleAirTabSync(project, track, beforeFiles)

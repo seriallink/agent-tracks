@@ -469,6 +469,7 @@ private class TracksPanel(private val project: Project) : JPanel(BorderLayout())
 
         val agentId = AgentInfo.KNOWN.firstOrNull { it.label.equals(chosen, ignoreCase = true) }?.id
             ?: chosen.trim().lowercase()
+        val contextFile = SessionContextExtractor.exportContextForSwitch(project.basePath, track, track.owner, agentId)
         val targetOpenTab = TabNavigator.findOpenTab(project, track, agentId)
         TrackParser.updateOwner(
             file = track.file,
@@ -482,11 +483,12 @@ private class TracksPanel(private val project: Project) : JPanel(BorderLayout())
         val updated = model.rows.firstOrNull { it.track == track.track }
         val navMsg = if (updated != null && agentId != "none") {
             TabNavigator.closeOtherAgentTabsForTrack(project, updated)
-            TabNavigator.focusOrOpenForTrack(project, updated, runHandoffIfNew = true)
+            TabNavigator.focusOrOpenForTrack(project, updated, runHandoffIfNew = true, contextFile = contextFile)
         } else {
             "Owner set to ${AgentInfo.labelFor(agentId)}."
         }
-        statusLabel.text = "$navMsg | Copied: $cmd"
+        val ctxNote = if (contextFile != null) " (exported context)" else ""
+        statusLabel.text = "$navMsg$ctxNote | Copied: $cmd"
     }
 
     private fun createNewTrack() {

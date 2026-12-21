@@ -66,7 +66,11 @@ class TrackService(private val project: Project) : Disposable {
             Files.list(folder).use { stream ->
                 stream.forEach { path ->
                     val name = path.fileName.toString()
-                    if (Files.isRegularFile(path) && name.endsWith(".md") && !name.equals("README.md", ignoreCase = true)) {
+                    if (Files.isRegularFile(path) &&
+                        name.endsWith(".md") &&
+                        !name.endsWith(".context.md", ignoreCase = true) &&
+                        !name.equals("README.md", ignoreCase = true)
+                    ) {
                         runCatching { TrackParser.parse(path, archived) }.onSuccess { result.add(it) }
                     }
                 }

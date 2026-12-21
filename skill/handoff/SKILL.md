@@ -106,9 +106,12 @@ Create or update `<tracksDir>/<slug>.md`:
 
 ### 3. Claim / resume a track (`/handoff take <track>` or `/handoff <track>`)
 
-1. Read `<tracksDir>/<slug>.md` (and `<tracksDir>/../memory/MEMORY.md` if it
-   exists and is not already loaded). If no track file exists yet, run
-   `sessions.mjs tracks` to see available tracks or ask the user.
+1. Read `<tracksDir>/<slug>.md` (and `<tracksDir>/<slug>.context.md` if it
+   exists — it contains recent real conversation turns automatically exported
+   from the outgoing agent's session log by Agent Tracks — plus
+   `<tracksDir>/../memory/MEMORY.md` if it exists and is not already loaded).
+   If no track file exists yet, run `sessions.mjs tracks` to see available
+   tracks or ask the user.
 2. Check if the previous owner may still be active:
    - If `owner` is a different agent and `updated_at` is within the last 15
      minutes, or `sessions.mjs show` warns the outgoing session was updated in
