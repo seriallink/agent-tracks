@@ -427,7 +427,24 @@ private class TracksPanel(private val project: Project) : JPanel(BorderLayout())
     }
 
     private fun focusTrack(track: AgentTrack) {
-        statusLabel.text = TabNavigator.focusOrOpenForTrack(project, track)
+        val msg = TabNavigator.focusOrOpenForTrack(project, track)
+        if (msg.contains("not linked yet")) {
+            val ownerLabel = AgentInfo.labelFor(track.owner)
+            val answer = Messages.showYesNoDialog(
+                project,
+                "No existing $ownerLabel session found for '${track.title}'.\nStart a new $ownerLabel session now?",
+                "Start New Session",
+                "Start Session",
+                "Cancel",
+                Messages.getQuestionIcon(),
+            )
+            if (answer == Messages.YES) {
+                statusLabel.text = TabNavigator.focusOrOpenForTrack(project, track, runHandoffIfNew = true)
+                refreshOpenIndicators()
+                return
+            }
+        }
+        statusLabel.text = msg
         refreshOpenIndicators()
     }
 
@@ -471,8 +488,13 @@ private class TracksPanel(private val project: Project) : JPanel(BorderLayout())
         val dir = service.resolveTracksDir() ?: return
         val created = TrackParser.createTrack(dir, dialog.trackTitle, dialog.selectedOwner, dialog.goal)
         reload()
-        val track = runCatching { TrackParser.parse(created) }.getOrNull()
-        if (track != null) TabNavigator.openTrackFile(project, track)
+        val track = runCatching { TrackParser.parse(created) }.getOrNull() ?: return
+        if (track.owner != "none") {
+            statusLabel.text = TabNavigator.focusOrOpenForTrack(project, track, runHandoffIfNew = true)
+            refreshOpenIndicators()
+        } else {
+            TabNavigator.openTrackFile(project, track)
+        }
     }
 
     private fun buildContextMenu(track: AgentTrack): JPopupMenu = JPopupMenu().apply {
