@@ -172,7 +172,9 @@ private class TracksPanel(private val project: Project) : JPanel(BorderLayout())
         val actionGroup = DefaultActionGroup().apply {
             add(iconAction("Refresh", "Reload tracks from disk", AllIcons.Actions.Refresh) { reload() })
             add(iconAction("New Track", "Create a new track file in .agents/tracks/", AllIcons.General.Add) { createNewTrack() })
-            add(iconAction("Import Open Tabs", "Create missing track files from currently open Claude & Air tabs", AllIcons.Actions.Download) { importTabs() })
+            add(iconAction("Import Tabs", "Import the active agent tab or all open agent tabs as track files", AllIcons.Actions.Download) {
+                showImportPopup(toolbarComponentRef ?: this@TracksPanel, 0, (toolbarComponentRef?.height ?: 24))
+            })
             addSeparator()
             add(iconAction("Open Agent Tab", "Focus or open the current owner's tab for the selected track", AllIcons.Actions.MenuOpen) {
                 selectedTrack()?.let { focusTrack(it) }
@@ -419,6 +421,60 @@ private class TracksPanel(private val project: Project) : JPanel(BorderLayout())
                 ).joinToString(" ").lowercase()
                 hay.contains(q)
             }
+        }
+    }
+
+    private fun showImportPopup(invoker: java.awt.Component, x: Int, y: Int) {
+        val group = DefaultActionGroup().apply {
+            add(iconAction("Import Active Editor Tab", "Import only the currently focused agent tab", AllIcons.Actions.Download) {
+                importActiveTab()
+            })
+            add(iconAction("Import All Open Tabs", "Import all open Claude & Air tabs without track files", AllIcons.Actions.Install) {
+                importTabs()
+            })
+        }
+        ActionManager.getInstance()
+            .createActionPopupMenu(ActionPlaces.TOOLWINDOW_POPUP, group)
+            .component
+            .show(invoker, x, y)
+    }
+
+    private fun importActiveTab() {
+        val dir = service.resolveTracksDir() ?: return
+        val fem = FileEditorManager.getInstance(project)
+        val vf = fem.selectedFiles.firstOrNull()
+        if (vf == null) {
+            statusLabel.text = "No active editor tab to import."
+            return
+        }
+        val agent = TabNavigator.detectAgent(vf)
+        if (agent == null) {
+            statusLabel.text = "Active tab '${vf.presentableName}' is not an agent session."
+            return
+        }
+        val rawTitle = vf.presentableName.trim().ifEmpty { vf.name.trim() }
+        val cleanDefault = rawTitle.replace(TabNavigator.HANDOFF_TITLE_RE, "").trim().ifEmpty { rawTitle }
+        val defaultSlug = TrackParser.slugify(cleanDefault)
+        val finalTitle = if (defaultSlug.isBlank() || TabNavigator.isDefaultUntitledSlug(defaultSlug)) {
+            Messages.showInputDialog(
+                project,
+                "Track name for this ${AgentInfo.labelFor(agent)} tab:",
+                "Import Active Agent Tab",
+                Messages.getQuestionIcon(),
+                "",
+                null,
+            )?.trim().orEmpty()
+        } else {
+            cleanDefault
+        }
+        if (finalTitle.isBlank()) return
+
+        val created = TabNavigator.importSingleTab(dir, vf, agent, finalTitle)
+        reload()
+        statusLabel.text = if (created != null) {
+            "Imported track '$finalTitle' (${AgentInfo.labelFor(agent)}) from active tab."
+        } else {
+            "Track '$finalTitle' already exists — use 'Link to Active Editor Tab' to bind it."
         }
     }
 

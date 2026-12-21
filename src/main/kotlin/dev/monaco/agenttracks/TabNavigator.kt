@@ -377,6 +377,33 @@ object TabNavigator {
         "untitled",
     )
 
+    fun isDefaultUntitledSlug(slug: String): Boolean = slug in DEFAULT_UNTITLED_SLUGS
+
+    /**
+     * Imports a single open agent editor tab into `.agents/tracks/<slug>.md`, persisting its URL and `air_id`.
+     * Returns the created file path, or `null` if a track with that slug already exists.
+     */
+    fun importSingleTab(tracksDir: Path, vf: VirtualFile, agent: String, title: String): Path? {
+        Files.createDirectories(tracksDir)
+        val cleanTitle = title.trim()
+        val slug = TrackParser.slugify(cleanTitle)
+        if (slug.isBlank()) return null
+        val file = tracksDir.resolve("$slug.md")
+        if (Files.exists(file)) return null
+        val created = TrackParser.createTrack(
+            tracksDir = tracksDir,
+            title = cleanTitle,
+            owner = agent,
+            goal = "Imported from open tab: ${AgentInfo.labelFor(agent)}.",
+            sessionUrl = vf.url,
+        )
+        val localId = extractLocalSessionId(vf)
+        if (localId.isNotBlank()) {
+            runCatching { TrackParser.updateSessionUrl(created, agent, vf.url, localId) }
+        }
+        return created
+    }
+
     /**
      * Scans currently open Claude Code & Air editor tabs and creates missing `.agents/tracks/<slug>.md`
      * files, grouping duplicate tab names (e.g. multiple "Fixes" tabs) into a single track.
