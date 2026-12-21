@@ -310,6 +310,7 @@ object TabNavigator {
                     ToolWindowManager.getInstance(project).getToolWindow("air.threads")?.activate(null, true)
                     return "'${track.title}' (${AgentInfo.labelFor(owner)}) not linked yet — open it once in Agent Sessions to link."
                 }
+                val beforeFiles = fem.openFiles.toSet()
                 val launched = launchAirSessionForAgent(
                     project = project,
                     owner = owner,
@@ -317,7 +318,7 @@ object TabNavigator {
                     initialPrompt = resumeCmd,
                 )
                 if (launched != null) {
-                    scheduleAirTabSync(project, track)
+                    scheduleAirTabSync(project, track, beforeFiles)
                     "Started Air session '${track.title}' ($launched) running '$resumeCmd'."
                 } else {
                     val pickerOpened = openAirAgentPicker(project)
@@ -596,29 +597,61 @@ object TabNavigator {
     }
 
     /**
-     * After launching a new Air session, save its `agent-thread-view://` URL into the track file
-     * (so closing & reopening it later reopens the existing thread instead of starting a new one)
-     * and re-apply the track title if the ACP agent overwrote it with `/handoff take ...`.
+     * Tracks the exact `VirtualFile` opened by `launchAirSessionForAgent` (by diffing `openFiles`
+     * against `beforeFiles`) for up to 2 minutes:
+     * - keeps `session.url` and `session.air_id` updated if the Air tab transitions from a draft to a live session
+     * - restores the track title via `renameAirSessionIfSupported` whenever the agent generates an AI title
+     *   (e.g. `Take over vulnerability handoff` or `/handoff take vulns`).
      */
-    private fun scheduleAirTabSync(project: Project, track: AgentTrack) {
-        val delaysMs = listOf(2500, 7000, 15000)
-        for (delay in delaysMs) {
-            Timer(delay) {
-                if (project.isDisposed) return@Timer
-                val tab = findOpenTab(project, track) ?: return@Timer
-                if (tab.url.isNotBlank() || tab.localSessionId.isNotBlank()) {
-                    runCatching {
-                        TrackParser.updateSessionUrl(track.file, track.owner, tab.url, tab.localSessionId.ifBlank { null })
-                    }
+    private fun scheduleAirTabSync(project: Project, track: AgentTrack, beforeFiles: Set<VirtualFile>) {
+        var trackedVf: VirtualFile? = null
+        var lastSavedUrl = ""
+        var lastSavedAirId = ""
+        var lastRenameMs = 0L
+        val startedAt = System.currentTimeMillis()
+        val maxDurationMs = 120_000L
+
+        val timer = Timer(2500, null)
+        timer.addActionListener {
+            if (project.isDisposed || System.currentTimeMillis() - startedAt > maxDurationMs) {
+                timer.stop()
+                return@addActionListener
+            }
+            val openFiles = FileEditorManager.getInstance(project).openFiles
+            if (trackedVf == null) {
+                trackedVf = openFiles.firstOrNull { it !in beforeFiles && detectAgent(it) != null }
+                    ?: findOpenTab(project, track)?.file
+            }
+            val vf = trackedVf ?: return@addActionListener
+            if (vf !in openFiles) {
+                timer.stop()
+                return@addActionListener
+            }
+
+            val curUrl = vf.url
+            val curAirId = extractLocalSessionId(vf)
+            if ((curUrl.isNotBlank() && curUrl != lastSavedUrl) ||
+                (curAirId.isNotBlank() && curAirId != lastSavedAirId)
+            ) {
+                runCatching {
+                    TrackParser.updateSessionUrl(track.file, track.owner, curUrl, curAirId.ifBlank { null })
                 }
-                if (!tab.title.equals(track.title, ignoreCase = false)) {
-                    renameAirSessionIfSupported(project, tab.file, track.title)
+                lastSavedUrl = curUrl
+                lastSavedAirId = curAirId
+            }
+
+            val curTitle = vf.presentableName.trim().ifEmpty { vf.name.trim() }
+            if (curAirId.isNotBlank() && curTitle.isNotBlank() && !curTitle.equals(track.title, ignoreCase = false)) {
+                val now = System.currentTimeMillis()
+                if (now - lastRenameMs > 8_000L) {
+                    lastRenameMs = now
+                    renameAirSessionIfSupported(project, vf, track.title)
                 }
-            }.apply {
-                isRepeats = false
-                start()
             }
         }
+        timer.initialDelay = 1500
+        timer.isRepeats = true
+        timer.start()
     }
 
     private fun getDeclaredFieldUpHierarchy(obj: Any, fieldName: String): Any? {
