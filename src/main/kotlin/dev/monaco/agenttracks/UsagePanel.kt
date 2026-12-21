@@ -144,6 +144,8 @@ internal class UsagePanel : JPanel(BorderLayout()) {
         val titleText = if (report.plan.isNotBlank()) "${report.title} (${report.plan})" else report.title
         val titleLabel = JBLabel(titleText).apply {
             font = font.deriveFont(Font.BOLD)
+            icon = AgentIcons.forAgent(report.agentId)
+            iconTextGap = JBUI.scale(6)
         }
         header.add(titleLabel, BorderLayout.WEST)
 

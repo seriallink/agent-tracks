@@ -631,6 +631,9 @@ private class TrackCellRenderer(private val model: TracksTableModel) : DefaultTa
         val col = model.visibleColumns.getOrNull(column) ?: return c
         val activity = model.activityFor(track)
 
+        icon = if (col == TrackColumn.OWNER) AgentIcons.forAgent(track.owner) else null
+        iconTextGap = JBUI.scale(6)
+
         if (!isSelected) {
             foreground = when {
                 track.archived -> closedColor
