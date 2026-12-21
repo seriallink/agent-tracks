@@ -6,7 +6,7 @@ plugins {
 }
 
 group = "dev.monaco"
-version = "0.13.5"
+version = "0.13.6"
 
 repositories {
     mavenCentral()
@@ -61,7 +61,6 @@ intellijPlatform {
               <li><b>● Unread</b> (blue): the agent finished in the background and has an unread reply.</li>
               <li><b>● Idle</b>: the active owner's tab is open and ready.</li>
               <li><b>○ Closed</b> (gray): the tab is closed; double-click to reopen or start a session with <code>/handoff take &lt;track&gt;</code>.</li>
-              <li><b>Owner (● / ○)</b>: filled dot = tab open, hollow dot = tab closed.</li>
               <li><b>Worktrees</b>: number of git worktrees listed in the track's frontmatter.</li>
             </ul>
 

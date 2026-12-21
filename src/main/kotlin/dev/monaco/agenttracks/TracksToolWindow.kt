@@ -67,16 +67,7 @@ private enum class TrackColumn(val id: String, val title: String, val preferredW
 
     fun valueOf(t: AgentTrack, activity: TabActivity): String = when (this) {
         TRACK -> if (t.archived) "${t.title} [archived]" else t.title
-        OWNER -> {
-            val label = AgentInfo.labelFor(t.owner)
-            if (t.owner == "none" || t.archived) {
-                label
-            } else if (activity == TabActivity.CLOSED) {
-                "○ $label"
-            } else {
-                "● $label"
-            }
-        }
+        OWNER -> AgentInfo.labelFor(t.owner)
         ACTIVITY -> if (t.archived) {
             "—"
         } else {
