@@ -300,8 +300,10 @@ object TabNavigator {
 
         return when (owner) {
             "claude" -> {
+                val beforeFiles = fem.openFiles.toSet()
                 if (invokeActionById(project, "ClaudeCode.NewTab")) {
-                    "Opened new Claude Code tab. Copied '$resumeCmd'."
+                    scheduleClaudeTabSync(project, track, beforeFiles)
+                    "Opened new Claude Code tab '${track.title}'. Press Ctrl+V + Enter to run '$resumeCmd'."
                 } else {
                     ToolWindowManager.getInstance(project).getToolWindow("Claude Sessions")?.activate(null, true)
                     "Activated Claude Sessions. Copied '$resumeCmd'."
@@ -665,6 +667,32 @@ object TabNavigator {
         runCatching {
             FileEditorManagerEx.getInstanceEx(project).updateFilePresentation(vf)
         }
+    }
+
+    /**
+     * After invoking `ClaudeCode.NewTab`, captures the newly opened `ClaudeCodeVirtualFile`,
+     * sets its display name to `track.title`, refreshes the tab presentation, and saves its `claude-code://` URL.
+     */
+    private fun scheduleClaudeTabSync(project: Project, track: AgentTrack, beforeFiles: Set<VirtualFile>) {
+        var attempts = 0
+        val timer = Timer(400, null)
+        timer.addActionListener {
+            attempts++
+            if (project.isDisposed || attempts > 15) {
+                timer.stop()
+                return@addActionListener
+            }
+            val openFiles = FileEditorManager.getInstance(project).openFiles
+            val newVf = openFiles.firstOrNull { it !in beforeFiles && detectAgent(it) == "claude" }
+                ?: return@addActionListener
+            applyTrackTitleIfSupported(newVf, track.title)
+            runCatching { FileEditorManagerEx.getInstanceEx(project).updateFilePresentation(newVf) }
+            runCatching { TrackParser.updateSessionUrl(track.file, "claude", newVf.url) }
+            timer.stop()
+        }
+        timer.initialDelay = 300
+        timer.isRepeats = true
+        timer.start()
     }
 
     /**
