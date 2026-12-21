@@ -46,21 +46,10 @@ internal object AgentIcons {
         if (now - lastProbeMs < 5_000L) return
         lastProbeMs = now
 
-        // 1. Probe Air's own AgentThreadRowIconProvider (exact monochrome icons used in Agent Sessions)
+        // 1. Probe Air's own AgentThreadRowIconProvider (exact monochrome icons used in Agent Sessions
+        //    for Claude, Codex, and Copilot). Antigravity uses our dedicated monochrome SVG because
+        //    Air's VirtualFile fileType is AUTO_DETECTED (plain-text lines icon).
         probeFromRowIconProvider(project)
-
-        // 2. Supplement from any currently open Air editor tabs via public IconUtil.getIcon API
-        runCatching {
-            val fem = FileEditorManager.getInstance(project)
-            for (vf in fem.openFiles) {
-                if (!vf.url.lowercase().startsWith("agent-thread-view://")) continue
-                val agent = TabNavigator.detectAgent(vf) ?: continue
-                if (agent in setOf("claude", "codex", "antigravity", "copilot") && !liveIcons.containsKey(agent)) {
-                    val icon = runCatching { IconUtil.getIcon(vf, 0, project) }.getOrNull()
-                    if (icon != null) liveIcons[agent] = icon
-                }
-            }
-        }
     }
 
     private fun probeFromRowIconProvider(project: Project) {
