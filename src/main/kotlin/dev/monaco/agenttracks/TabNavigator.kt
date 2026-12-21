@@ -301,7 +301,7 @@ object TabNavigator {
         return when (owner) {
             "claude" -> {
                 val beforeFiles = fem.openFiles.toSet()
-                if (invokeActionById(project, "ClaudeCode.NewTab")) {
+                if (openNewClaudeTab(project)) {
                     val promptToSend = if (runHandoffIfNew) {
                         "$resumeCmd — reply in the track's language with the full structured summary inline " +
                             "(Goal, Repo/Worktrees/PRs, Done and verified, Next steps, Pending decisions, Do not repeat) " +
@@ -678,6 +678,28 @@ object TabNavigator {
         }
     }
 
+    /**
+     * Opens a new Claude Code (`swttch`) editor tab directly via `OpenClaudeCodeAction.Companion.newTab(project, null)`,
+     * bypassing `NewClaudeCodeTabAction.update()` which disables the action unless a Claude tab is already focused.
+     */
+    private fun openNewClaudeTab(project: Project): Boolean {
+        val opened = runCatching {
+            val openAction = ActionManager.getInstance().getAction("ClaudeCode.Open")
+                ?: ActionManager.getInstance().getAction("ClaudeCode.NewTab")
+                ?: return@runCatching false
+            val cl = openAction.javaClass.classLoader
+            val openCls = cl.loadClass("com.github.yhk1038.claudecodegui.actions.OpenClaudeCodeAction")
+            val companion = openCls.getField("Companion").get(null) ?: return@runCatching false
+            val newTab = companion.javaClass.getMethod("newTab", Project::class.java, String::class.java)
+            newTab.invoke(companion, project, null)
+            true
+        }.onFailure { err ->
+            LOG.warn("AgentTracks: OpenClaudeCodeAction.Companion.newTab failed", err)
+        }.getOrDefault(false)
+        if (opened) return true
+        return invokeActionById(project, "ClaudeCode.NewTab") || invokeActionById(project, "ClaudeCode.Open")
+    }
+
     fun renameClaudeTab(project: Project, vf: VirtualFile, newTitle: String) {
         if (newTitle.isBlank()) return
         applyTrackTitleIfSupported(vf, newTitle)
@@ -796,7 +818,7 @@ object TabNavigator {
                       } else {
                         el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true }));
                       }
-                    }, 250);
+                    }, 700);
                   }
                   attempt();
                 })();
