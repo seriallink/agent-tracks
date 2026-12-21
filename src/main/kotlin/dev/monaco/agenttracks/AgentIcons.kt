@@ -70,9 +70,7 @@ internal object AgentIcons {
                 }.orEmpty()
                 val hay = "$text $rawAgentId".lowercase()
                 val canonical = when {
-                    hay.contains("claude") -> "claude"
                     hay.contains("codex") -> "codex"
-                    hay.contains("antigravity") -> "antigravity"
                     hay.contains("copilot") -> "copilot"
                     else -> continue
                 }
