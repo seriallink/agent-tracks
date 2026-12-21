@@ -125,20 +125,24 @@ Create or update `<tracksDir>/<slug>.md`:
    `session.agent` to your id, `status: active`, and refresh `updated_at`.
    Preserve `session.url` and `session.air_id` if already present (do not clear
    them to `""`).
-6. Reply with a **structured handoff summary** (never a one-liner like
-   "Claimed the track"). Include all of the following sections concisely:
+6. Reply with a **full inline handoff summary** in the user's language
+   (matching the track file or previous session, e.g. Portuguese if they are in
+   Portuguese). **NEVER** reply with a meta one-liner like "Claimed the track
+   and updated it with goal, next steps, and decisions" — the user must be able
+   to read the actual state directly in your reply without opening the `.md`
+   file. Always render these sections inline:
    - **Track & Owner:** track name, previous owner -> new owner, and whether
-     the track file had a recent `/handoff save` or was mostly empty/imported
-     (if empty/imported, say so clearly and pull context from `MEMORY.md`,
-     `sessions.mjs show`, and recent commits/PRs).
-   - **Goal:** current goal of the track.
+     context came from a recent `/handoff save` or was recovered from
+     `sessions.mjs show` / `MEMORY.md` / git state.
+   - **Goal:** actual goal of the track.
    - **Repo / Worktrees / PRs:** each active worktree (path, branch, dirty vs.
-     clean status) and open PR (number, state, CI/review status), or confirm
-     there are no active worktrees and state the current branch/HEAD.
-   - **Done and verified:** key completed items.
-   - **Next:** ordered next steps ready to execute.
-   - **Pending decisions / Do not repeat:** any blockers, user choices, or
-     actions not to redo (omit only if explicitly none).
+     clean status) and open PR (number, state, CI/review status), or current
+     branch/HEAD if no worktrees exist.
+   - **Done and verified:** concrete completed items (PRs, issues, findings,
+     tables/lists from the previous session that still matter).
+   - **Next:** ordered concrete next steps ready to execute.
+   - **Pending decisions / Do not repeat:** any open choices, blockers, or
+     actions not to redo.
    Take over the track and its worktrees, including cleanup after merge, and
    ask the user how they want to proceed if the next step is not already clear.
 

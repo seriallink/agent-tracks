@@ -1,5 +1,6 @@
 package dev.monaco.agenttracks
 
+import com.intellij.ide.plugins.PluginManagerCore
 import com.intellij.openapi.actionSystem.ActionGroup
 import com.intellij.openapi.actionSystem.ActionManager
 import com.intellij.openapi.actionSystem.ActionPlaces
@@ -9,6 +10,7 @@ import com.intellij.openapi.actionSystem.AnActionEvent
 import com.intellij.openapi.actionSystem.impl.SimpleDataContext
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.diagnostic.Logger
+import com.intellij.openapi.extensions.PluginId
 import com.intellij.openapi.fileEditor.FileEditorManager
 import com.intellij.openapi.fileEditor.ex.FileEditorManagerEx
 import com.intellij.openapi.ide.CopyPasteManager
@@ -557,43 +559,109 @@ object TabNavigator {
         }
     }
 
+    private fun loadAirClass(className: String, fallbackCl: ClassLoader? = null): Class<*>? {
+        val candidates = linkedSetOf<ClassLoader>()
+        val airPlugin = PluginManagerCore.getPlugin(PluginId.getId("com.intellij.air"))
+        airPlugin?.pluginClassLoader?.let { candidates.add(it) }
+        if (airPlugin != null) {
+            runCatching {
+                val content = airPlugin.javaClass.getMethod("getContent").invoke(airPlugin)
+                val modules = content?.javaClass?.getMethod("getModules")?.invoke(content) as? Iterable<*>
+                modules?.forEach { mod ->
+                    val desc = runCatching { mod?.javaClass?.getMethod("getDescriptor")?.invoke(mod) }.getOrNull()
+                    val cl = runCatching { desc?.javaClass?.getMethod("getPluginClassLoader")?.invoke(desc) as? ClassLoader }.getOrNull()
+                    if (cl != null) candidates.add(cl)
+                }
+            }
+            runCatching {
+                val field = getDeclaredFieldUpHierarchy(airPlugin, "contentModules") as? Iterable<*>
+                field?.forEach { desc ->
+                    val cl = runCatching { desc?.javaClass?.getMethod("getPluginClassLoader")?.invoke(desc) as? ClassLoader }.getOrNull()
+                    if (cl != null) candidates.add(cl)
+                }
+            }
+        }
+        fallbackCl?.let { candidates.add(it) }
+        for (cl in candidates) {
+            val loaded = runCatching { cl.loadClass(className) }.getOrNull()
+            if (loaded != null) return loaded
+        }
+        return null
+    }
+
     /**
-     * Renames an Air session tab (`AgentThreadViewVirtualFile`) via Air's frontend RPC service
-     * (`AgentThreadsToolWindowModelRpcFrontendService.renameSession(LocalSessionIdentity, String)`),
-     * which records a manual title so ACP agents do not overwrite it with `/handoff take ...`.
+     * Renames an Air session tab (`AgentThreadViewVirtualFile`) as a manual title so ACP/Codex/Copilot
+     * agents do not overwrite it with `/handoff take ...`, and forces the editor tab presentation to refresh.
      */
     fun renameAirSessionIfSupported(project: Project, vf: VirtualFile, newTitle: String): Boolean {
         if (newTitle.isBlank()) return false
         return runCatching {
             val identity = vf.javaClass.getMethod("getLocalSessionIdentity").invoke(vf) ?: return false
+            val app = ApplicationManager.getApplication()
+            var renamed = false
 
-            // 1. Primary: call modelRpcService.renameSession(identity, newTitle) on the air.threads panel
-            val tw = ToolWindowManager.getInstance(project).getToolWindow("air.threads")
-            val panel = tw?.contentManagerIfCreated?.contents?.firstOrNull()?.component
-            val modelRpc = panel?.let { getDeclaredFieldUpHierarchy(it, "modelRpcService") }
-            val rpcMethod = modelRpc?.javaClass?.methods?.firstOrNull {
-                it.name == "renameSession" && it.parameterCount == 2
-            }
-            if (modelRpc != null && rpcMethod != null) {
-                rpcMethod.invoke(modelRpc, identity, newTitle)
-                runCatching {
-                    vf.javaClass.getMethod("updateBootstrapThreadTitle", String::class.java).invoke(vf, newTitle)
+            // 1. Primary: AgentThreadRenameService.renameSession(identity, newTitle) — works even if Agent Sessions is closed
+            val renameServiceCls = loadAirClass("com.intellij.air.session.runtime.service.AgentThreadRenameService", vf.javaClass.classLoader)
+            if (renameServiceCls != null) {
+                val service = app.getService(renameServiceCls)
+                val method = renameServiceCls.methods.firstOrNull {
+                    it.name == "renameSession" && it.parameterCount == 2
                 }
-                return true
+                if (service != null && method != null) {
+                    method.invoke(service, identity, newTitle)
+                    renamed = true
+                }
             }
 
-            // 2. Fallback: AgentLaunchedThreadRenames application service
-            val airCl = vf.javaClass.classLoader
-            val renamesClass = airCl.loadClass("com.intellij.air.session.runtime.service.AgentLaunchedThreadRenames")
-            val service = ApplicationManager.getApplication().getService(renamesClass) ?: return false
-            val renameMethod = renamesClass.methods.firstOrNull {
-                it.name == "renameLaunchedSession" && it.parameterCount == 2
-            } ?: return false
-            renameMethod.invoke(service, identity, newTitle)
-            true
+            // 2. Secondary: modelRpcService.renameSession(identity, newTitle) on the air.threads panel
+            if (!renamed) {
+                val tw = ToolWindowManager.getInstance(project).getToolWindow("air.threads")
+                val panel = tw?.contentManagerIfCreated?.contents?.firstOrNull()?.component
+                val modelRpc = panel?.let { getDeclaredFieldUpHierarchy(it, "modelRpcService") }
+                val rpcMethod = modelRpc?.javaClass?.methods?.firstOrNull {
+                    it.name == "renameSession" && it.parameterCount == 2
+                }
+                if (modelRpc != null && rpcMethod != null) {
+                    rpcMethod.invoke(modelRpc, identity, newTitle)
+                    renamed = true
+                }
+            }
+
+            // 3. Fallback: AgentLaunchedThreadRenames.renameLaunchedSession(identity, newTitle)
+            if (!renamed) {
+                val renamesClass = loadAirClass("com.intellij.air.session.runtime.service.AgentLaunchedThreadRenames", vf.javaClass.classLoader)
+                val service = renamesClass?.let { app.getService(it) }
+                val renameMethod = renamesClass?.methods?.firstOrNull {
+                    it.name == "renameLaunchedSession" && it.parameterCount == 2
+                }
+                if (service != null && renameMethod != null) {
+                    renameMethod.invoke(service, identity, newTitle)
+                    renamed = true
+                }
+            }
+
+            if (renamed) {
+                refreshAirTabTitle(project, vf, newTitle)
+                Timer(600) {
+                    if (!project.isDisposed) refreshAirTabTitle(project, vf, newTitle)
+                }.apply {
+                    isRepeats = false
+                    start()
+                }
+            }
+            renamed
         }.onFailure { err ->
             LOG.warn("AgentTracks: renameAirSessionIfSupported failed for '$newTitle'", err)
         }.getOrDefault(false)
+    }
+
+    private fun refreshAirTabTitle(project: Project, vf: VirtualFile, newTitle: String) {
+        runCatching {
+            vf.javaClass.getMethod("updateBootstrapThreadTitle", String::class.java).invoke(vf, newTitle)
+        }
+        runCatching {
+            FileEditorManagerEx.getInstanceEx(project).updateFilePresentation(vf)
+        }
     }
 
     /**
