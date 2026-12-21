@@ -10,6 +10,7 @@ import com.intellij.openapi.actionSystem.DefaultActionGroup
 import com.intellij.openapi.actionSystem.toolbarLayout.ToolbarLayoutStrategy
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.project.DumbAwareAction
+import com.intellij.openapi.project.Project
 import com.intellij.ui.JBColor
 import com.intellij.ui.components.ActionLink
 import com.intellij.ui.components.JBLabel
@@ -34,7 +35,7 @@ import javax.swing.JPanel
 import javax.swing.ScrollPaneConstants
 import javax.swing.Timer
 
-internal class UsagePanel : JPanel(BorderLayout()) {
+internal class UsagePanel(private val project: Project) : JPanel(BorderLayout()) {
     private val cardsContainer = JPanel().apply {
         layout = BoxLayout(this, BoxLayout.Y_AXIS)
         border = JBUI.Borders.empty(6)
@@ -144,7 +145,7 @@ internal class UsagePanel : JPanel(BorderLayout()) {
         val titleText = if (report.plan.isNotBlank()) "${report.title} (${report.plan})" else report.title
         val titleLabel = JBLabel(titleText).apply {
             font = font.deriveFont(Font.BOLD)
-            icon = AgentIcons.forAgent(report.agentId)
+            icon = AgentIcons.forAgent(report.agentId, project)
             iconTextGap = JBUI.scale(6)
         }
         header.add(titleLabel, BorderLayout.WEST)

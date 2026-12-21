@@ -96,7 +96,7 @@ class TracksToolWindowFactory : ToolWindowFactory, DumbAware {
         Disposer.register(tracksContent) { tracksPanel.dispose() }
         toolWindow.contentManager.addContent(tracksContent)
 
-        val usagePanel = UsagePanel()
+        val usagePanel = UsagePanel(project)
         val usageContent = contentFactory.createContent(usagePanel, "Usage", false)
         Disposer.register(usageContent) { usagePanel.dispose() }
         toolWindow.contentManager.addContent(usageContent)
@@ -225,7 +225,7 @@ private class TracksPanel(private val project: Project) : JPanel(BorderLayout())
         table.setShowGrid(false)
         table.intercellSpacing = Dimension(0, 0)
         table.tableHeader.preferredSize = Dimension(table.tableHeader.preferredSize.width, JBUI.scale(28))
-        table.setDefaultRenderer(Any::class.java, TrackCellRenderer(model))
+        table.setDefaultRenderer(Any::class.java, TrackCellRenderer(project, model))
         applyColumnWidths()
 
         table.tableHeader.addMouseListener(object : MouseAdapter() {
@@ -620,7 +620,10 @@ private class TracksPanel(private val project: Project) : JPanel(BorderLayout())
     }
 }
 
-private class TrackCellRenderer(private val model: TracksTableModel) : DefaultTableCellRenderer() {
+private class TrackCellRenderer(
+    private val project: Project,
+    private val model: TracksTableModel,
+) : DefaultTableCellRenderer() {
     private val actionColor = JBColor(Color(0xC66900), Color(0xFFAB40))
     private val unreadColor = JBColor(Color(0x1976D2), Color(0x64B5F6))
     private val workingColor = JBColor(Color(0x2E7D32), Color(0x81C784))
@@ -640,7 +643,7 @@ private class TrackCellRenderer(private val model: TracksTableModel) : DefaultTa
         val col = model.visibleColumns.getOrNull(column) ?: return c
         val activity = model.activityFor(track)
 
-        icon = if (col == TrackColumn.OWNER) AgentIcons.forAgent(track.owner) else null
+        icon = if (col == TrackColumn.OWNER) AgentIcons.forAgent(track.owner, project) else null
         iconTextGap = JBUI.scale(6)
         border = JBUI.Borders.empty(0, 8)
 
