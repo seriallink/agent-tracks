@@ -797,37 +797,69 @@ object TabNavigator {
                   if (window.__agentTracksSent) return;
                   var promptText = "$escaped";
                   var tries = 0;
+                  function findComposer() {
+                    var list = document.querySelectorAll('textarea:not([disabled]), [contenteditable="true"], [role="textbox"]');
+                    for (var i = list.length - 1; i >= 0; i--) {
+                      var r = list[i].getBoundingClientRect();
+                      if (r.width > 80 && r.height > 15) return list[i];
+                    }
+                    return null;
+                  }
+                  function findSendButton(el) {
+                    var direct = document.querySelector('button[type="submit"]:not([disabled]), button[aria-label*="send" i]:not([disabled]), button[title*="send" i]:not([disabled])');
+                    if (direct) return direct;
+                    var p = el.parentElement;
+                    for (var depth = 0; depth < 6 && p; depth++, p = p.parentElement) {
+                      var btns = p.querySelectorAll('button:not([disabled])');
+                      if (btns.length > 0 && btns.length <= 12) {
+                        return btns[btns.length - 1];
+                      }
+                    }
+                    return null;
+                  }
                   function attempt() {
                     if (window.__agentTracksSent) return;
-                    var el = document.querySelector('textarea:not([disabled]), [contenteditable="true"][role="textbox"], div[contenteditable="true"]');
+                    var el = findComposer();
                     if (!el) {
-                      if (++tries < 25) setTimeout(attempt, 300);
+                      if (++tries < 30) setTimeout(attempt, 350);
+                      else console.log('[AgentTracks] composer input not found');
                       return;
                     }
                     window.__agentTracksSent = true;
+                    console.log('[AgentTracks] injecting handoff prompt into ' + el.tagName);
                     el.focus();
                     if (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT') {
-                      var setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value');
+                      var proto = el.tagName === 'TEXTAREA' ? window.HTMLTextAreaElement.prototype : window.HTMLInputElement.prototype;
+                      var setter = Object.getOwnPropertyDescriptor(proto, 'value');
                       if (setter && setter.set) setter.set.call(el, promptText);
                       else el.value = promptText;
                       el.dispatchEvent(new Event('input', { bubbles: true }));
+                      el.dispatchEvent(new Event('change', { bubbles: true }));
                     } else {
-                      document.execCommand('selectAll', false, null);
+                      var sel = window.getSelection();
+                      var range = document.createRange();
+                      range.selectNodeContents(el);
+                      sel.removeAllRanges();
+                      sel.addRange(range);
                       document.execCommand('insertText', false, promptText);
+                      el.dispatchEvent(new InputEvent('input', { inputType: 'insertText', data: promptText, bubbles: true }));
                     }
                     setTimeout(function() {
-                      var btn = document.querySelector('button[type="submit"]:not([disabled]), button[aria-label*="Send" i]:not([disabled]), button[title*="Send" i]:not([disabled])');
+                      var btn = findSendButton(el);
                       if (btn) {
+                        console.log('[AgentTracks] clicking send button');
                         btn.click();
                       } else {
+                        console.log('[AgentTracks] dispatching Enter keydown');
                         el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true }));
                       }
-                    }, 700);
+                    }, 900);
                   }
-                  attempt();
+                  setTimeout(attempt, 600);
                 })();
             """.trimIndent()
 
+            LOG.info("AgentTracks: dispatching handoff JS into Claude Code tab '${vf.presentableName}'")
             execJs.invoke(cefBrowser, js, "", 0)
             true
         }.onFailure { err ->
