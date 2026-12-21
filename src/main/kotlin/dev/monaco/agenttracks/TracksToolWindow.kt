@@ -58,28 +58,29 @@ import javax.swing.table.DefaultTableCellRenderer
 
 private enum class TrackColumn(val id: String, val title: String, val preferredWidth: Int, val hideable: Boolean = true) {
     TRACK("track", "Track", 100, hideable = false),
-    OWNER("owner", "Owner", 95),
-    ACTIVITY("activity", "Activity", 85),
-    STATUS("status", "Status", 70),
+    OWNER("owner", "Owner", 105),
+    STATUS("status", "Status", 90),
     UPDATED("updated", "Updated", 110),
     WORKTREES("worktrees", "Worktrees", 65),
     GOAL("goal", "Goal", 200);
 
     fun valueOf(t: AgentTrack, activity: TabActivity): String = when (this) {
-        TRACK -> if (t.archived) "${t.title} [archived]" else t.title
+        TRACK -> t.title
         OWNER -> AgentInfo.labelFor(t.owner)
-        ACTIVITY -> if (t.archived) {
-            "—"
+        STATUS -> if (t.archived) {
+            "Archived"
         } else {
             when (activity) {
                 TabActivity.NEEDS_ACTION -> "▲ Waiting"
                 TabActivity.WORKING -> "● Working"
                 TabActivity.UNREAD -> "● Unread"
                 TabActivity.OPEN -> "● Idle"
-                TabActivity.CLOSED -> "○ Closed"
+                TabActivity.CLOSED -> when (t.status.lowercase()) {
+                    "blocked" -> "○ Blocked"
+                    else -> "○ Closed"
+                }
             }
         }
-        STATUS -> if (t.archived) "archived" else t.status
         UPDATED -> t.updatedAt.take(16).replace("T", " ")
         WORKTREES -> t.worktrees.size.toString()
         GOAL -> t.goal
@@ -637,14 +638,14 @@ private class TrackCellRenderer(private val model: TracksTableModel) : DefaultTa
         if (!isSelected) {
             foreground = when {
                 track.archived -> closedColor
-                activity == TabActivity.NEEDS_ACTION && (col == TrackColumn.TRACK || col == TrackColumn.ACTIVITY) -> actionColor
-                activity == TabActivity.UNREAD && col == TrackColumn.ACTIVITY -> unreadColor
-                activity == TabActivity.WORKING && col == TrackColumn.ACTIVITY -> workingColor
-                activity == TabActivity.CLOSED && (col == TrackColumn.OWNER || col == TrackColumn.ACTIVITY) -> closedColor
+                activity == TabActivity.NEEDS_ACTION && (col == TrackColumn.TRACK || col == TrackColumn.STATUS) -> actionColor
+                activity == TabActivity.UNREAD && col == TrackColumn.STATUS -> unreadColor
+                activity == TabActivity.WORKING && col == TrackColumn.STATUS -> workingColor
+                activity == TabActivity.CLOSED && (col == TrackColumn.OWNER || col == TrackColumn.STATUS) -> closedColor
                 else -> table.foreground
             }
         }
-        font = if (!track.archived && activity == TabActivity.NEEDS_ACTION && (col == TrackColumn.TRACK || col == TrackColumn.ACTIVITY)) {
+        font = if (!track.archived && activity == TabActivity.NEEDS_ACTION && (col == TrackColumn.TRACK || col == TrackColumn.STATUS)) {
             table.font.deriveFont(Font.BOLD)
         } else {
             table.font

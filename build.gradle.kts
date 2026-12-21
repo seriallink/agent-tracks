@@ -6,7 +6,7 @@ plugins {
 }
 
 group = "dev.monaco"
-version = "0.13.9"
+version = "0.14.0"
 
 repositories {
     mavenCentral()
@@ -54,13 +54,14 @@ intellijPlatform {
             <p>Looks for <code>.agents/tracks/</code> in the open project root first, then in its parent folder
             (supports multi-repo workspaces). Reloads automatically when track files change on disk.</p>
 
-            <h3>Indicators (live Activity column)</h3>
+            <h3>Indicators (live Status column)</h3>
             <ul>
               <li><b>▲ Waiting</b> (orange, bold): the session is waiting for your input or approval.</li>
               <li><b>● Working</b> (green): the agent is currently running.</li>
               <li><b>● Unread</b> (blue): the agent finished in the background and has an unread reply.</li>
               <li><b>● Idle</b>: the active owner's tab is open and ready.</li>
               <li><b>○ Closed</b> (gray): the tab is closed; double-click to reopen or start a session with <code>/handoff take &lt;track&gt;</code>.</li>
+              <li><b>Archived</b> (gray): track moved to <code>.agents/tracks/archive/</code>.</li>
               <li><b>Worktrees</b>: number of git worktrees listed in the track's frontmatter.</li>
             </ul>
 
