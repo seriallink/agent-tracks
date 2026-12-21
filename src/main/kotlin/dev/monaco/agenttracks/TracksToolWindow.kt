@@ -96,10 +96,17 @@ private enum class TrackColumn(val id: String, val title: String, val preferredW
 
 class TracksToolWindowFactory : ToolWindowFactory, DumbAware {
     override fun createToolWindowContent(project: Project, toolWindow: ToolWindow) {
-        val panel = TracksPanel(project)
-        val content = ContentFactory.getInstance().createContent(panel, "", false)
-        Disposer.register(content) { panel.dispose() }
-        toolWindow.contentManager.addContent(content)
+        val contentFactory = ContentFactory.getInstance()
+
+        val tracksPanel = TracksPanel(project)
+        val tracksContent = contentFactory.createContent(tracksPanel, "Tracks", false)
+        Disposer.register(tracksContent) { tracksPanel.dispose() }
+        toolWindow.contentManager.addContent(tracksContent)
+
+        val usagePanel = UsagePanel()
+        val usageContent = contentFactory.createContent(usagePanel, "Usage", false)
+        Disposer.register(usageContent) { usagePanel.dispose() }
+        toolWindow.contentManager.addContent(usageContent)
     }
 }
 

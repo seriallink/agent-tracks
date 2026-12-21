@@ -32,6 +32,10 @@ track, its current owner, live activity, and linked git worktrees.
   columns (persisted across restarts).
 - **Local 1-click self-updater:** reads your configured custom `updatePlugins.xml`
   repository to install local builds directly from the toolbar.
+- **Usage tab:** shows per-agent quota bars and reset countdowns (Antigravity via
+  `agy usage`, Codex via local session logs, GitHub Copilot via `gh api`, and
+  Claude rate-limit notices) with one-click **Open in Browser** links to each
+  agent's official usage dashboard.
 
 ## Build and test
 

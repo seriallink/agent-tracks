@@ -6,7 +6,7 @@ plugins {
 }
 
 group = "dev.monaco"
-version = "0.12.4"
+version = "0.13.0"
 
 repositories {
     mavenCentral()
