@@ -81,16 +81,13 @@ internal object AgentIcons {
                     it.parameterTypes[1] == activityCls
             } ?: return
 
-            // Discover real raw agentIds from Air's NewThread picker & known defaults
+            // Discover real raw agentIds from Air's NewThread picker & known defaults.
+            // Skip "antigravity" here because a standalone AgentThreadRowIconProvider returns the generic
+            // ACP icon for dynamic agents; Antigravity is resolved from open tabs (IconUtil) or our SVG fallback.
             val rawIdsByCanonical = linkedMapOf(
                 "claude" to mutableListOf("claude", "claude-code"),
                 "codex" to mutableListOf("codex"),
                 "copilot" to mutableListOf("acp.registry.github-copilot", "copilot"),
-                "antigravity" to mutableListOf(
-                    "acp.dynamic.6163702e72656769737472792e616e7469677261766974792d616370",
-                    "acp.registry.antigravity-acp",
-                    "antigravity",
-                ),
             )
 
             // Prepend live agentIds discovered from Air's picker so dynamic ACP ids always match
