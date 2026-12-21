@@ -197,10 +197,17 @@ object TabNavigator {
         }
     }
 
-    internal val HANDOFF_TITLE_RE = Regex("^/?handoff(?:\\s+(?:take|save))?\\s+", RegexOption.IGNORE_CASE)
+    internal val HANDOFF_TITLE_RE = Regex("^/?handoff(?:\\s+(?:take|save|resume))?\\s+", RegexOption.IGNORE_CASE)
+    private val HANDOFF_SUFFIX_RE = Regex("^(?:take|save|resume|claim)\\s+(.+?)\\s+handoff$", RegexOption.IGNORE_CASE)
 
-    internal fun normalizeTabTitle(title: String): String =
-        title.trim().replace(HANDOFF_TITLE_RE, "").trim().lowercase()
+    internal fun normalizeTabTitle(title: String): String {
+        val trimmed = title.trim()
+        val suffixMatch = HANDOFF_SUFFIX_RE.matchEntire(trimmed)
+        if (suffixMatch != null) {
+            return suffixMatch.groupValues[1].trim().lowercase()
+        }
+        return trimmed.replace(HANDOFF_TITLE_RE, "").trim().lowercase()
+    }
 
     internal fun matchesTrackTitle(tabTitle: String, candidateNames: List<String>): Boolean {
         val raw = tabTitle.trim().lowercase()
@@ -213,11 +220,14 @@ object TabNavigator {
         val targetAgent = (agentOverride ?: track.owner).lowercase()
         val openTabs = listOpenAgentTabs(project)
 
-        // 1. Exact saved URL match when agent matches
-        if (track.session.url.isNotBlank() &&
-            (track.session.agent.isBlank() || track.session.agent.equals(targetAgent, ignoreCase = true))
-        ) {
-            openTabs.firstOrNull { it.url == track.session.url }?.let { return it }
+        // 1. Exact saved Air LocalSessionId or URL match when agent matches
+        if (track.session.agent.isBlank() || track.session.agent.equals(targetAgent, ignoreCase = true)) {
+            if (track.session.airId.isNotBlank()) {
+                openTabs.firstOrNull { it.localSessionId == track.session.airId }?.let { return it }
+            }
+            if (track.session.url.isNotBlank()) {
+                openTabs.firstOrNull { it.url == track.session.url }?.let { return it }
+            }
         }
 
         // 2. Match by (title or normalized handoff title, agent)

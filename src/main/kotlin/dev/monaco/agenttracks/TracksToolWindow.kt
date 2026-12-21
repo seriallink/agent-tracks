@@ -308,12 +308,14 @@ private class TracksPanel(private val project: Project) : JPanel(BorderLayout())
                     )
                 }
             }
-            // Automatically restore track title if an ACP agent overwrote it with '/handoff take ...'
-            if (TabNavigator.HANDOFF_TITLE_RE.containsMatchIn(openTab.title)) {
+            // Automatically restore track title if an Air agent renamed it (e.g. '/handoff take fixes' or 'Take fixes handoff')
+            val isAirTab = openTab.agent in setOf("codex", "antigravity", "copilot", "air")
+            if (isAirTab && !openTab.title.equals(t.title, ignoreCase = false)) {
                 val now = System.currentTimeMillis()
-                val last = lastAutoRenameMs[openTab.url] ?: 0L
+                val key = openTab.localSessionId.ifBlank { openTab.url }
+                val last = lastAutoRenameMs[key] ?: 0L
                 if (now - last > 10_000L) {
-                    lastAutoRenameMs[openTab.url] = now
+                    lastAutoRenameMs[key] = now
                     TabNavigator.renameAirSessionIfSupported(project, openTab.file, t.title)
                 }
             }
