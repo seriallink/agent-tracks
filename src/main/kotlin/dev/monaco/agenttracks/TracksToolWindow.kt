@@ -174,7 +174,7 @@ private class TracksPanel(private val project: Project) : JPanel(BorderLayout())
             add(iconAction("New Track", "Create a new track file in .agents/tracks/", AllIcons.General.Add) { createNewTrack() })
             add(iconAction("Import Open Tabs", "Create missing track files from currently open Claude & Air tabs", AllIcons.Actions.Download) { importTabs() })
             addSeparator()
-            add(iconAction("Open Agent Tab", "Focus or open the current owner's tab for the selected track", AllIcons.Actions.OpenNewTab) {
+            add(iconAction("Open Agent Tab", "Focus or open the current owner's tab for the selected track", AllIcons.Actions.MenuOpen) {
                 selectedTrack()?.let { focusTrack(it) }
             })
             add(iconAction("Switch Agent", "Assign another agent as owner, copy /handoff take and focus/open its tab", AllIcons.Actions.SwapPanels) {
@@ -184,7 +184,7 @@ private class TracksPanel(private val project: Project) : JPanel(BorderLayout())
             add(iconAction("Link to Active Editor Tab", "Bind the selected track to the currently focused agent tab", linkIcon) {
                 selectedTrack()?.let { linkToActiveTab(it) }
             })
-            add(iconAction("Open Track File (.md)", "Open the selected track's markdown file in the editor", AllIcons.Actions.MenuOpen) {
+            add(iconAction("Open Track File (.md)", "Open the selected track's markdown file in the editor", AllIcons.FileTypes.Text) {
                 selectedTrack()?.let { TabNavigator.openTrackFile(project, it) }
             })
             add(iconAction("Rename Track", "Rename the selected track and its markdown file", AllIcons.Actions.Edit) {
@@ -500,7 +500,7 @@ private class TracksPanel(private val project: Project) : JPanel(BorderLayout())
 
     private fun buildContextMenu(track: AgentTrack): JPopupMenu {
         val group = DefaultActionGroup().apply {
-            add(iconAction("Focus / Open ${AgentInfo.labelFor(track.owner)} Tab", "", AllIcons.Actions.OpenNewTab) {
+            add(iconAction("Focus / Open ${AgentInfo.labelFor(track.owner)} Tab", "", AllIcons.Actions.MenuOpen) {
                 focusTrack(track)
             })
             add(iconAction("Switch Agent...", "", AllIcons.Actions.SwapPanels) {
@@ -524,7 +524,7 @@ private class TracksPanel(private val project: Project) : JPanel(BorderLayout())
                 statusLabel.text = "Copied '/handoff take ${track.track}'"
             })
             addSeparator()
-            add(iconAction("Open Track File (.md)", "", AllIcons.Actions.MenuOpen) {
+            add(iconAction("Open Track File (.md)", "", AllIcons.FileTypes.Text) {
                 TabNavigator.openTrackFile(project, track)
             })
             if (track.archived) {
