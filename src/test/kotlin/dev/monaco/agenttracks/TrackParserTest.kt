@@ -55,13 +55,23 @@ class TrackParserTest {
     }
 
     @Test
-    fun `updateOwner switches owner and status`() {
-        val file = TrackParser.createTrack(tmp, "Vulns", "claude", "Track CVEs")
-        TrackParser.updateOwner(file, "antigravity", "")
+    fun `updateOwner switches owner, status and clears stale air_id`() {
+        val file = TrackParser.createTrack(tmp, "Fixes", "antigravity", "Fix bugs")
+        TrackParser.updateSessionUrl(file, "antigravity", "agent-thread-view://4//4de76426/old", "local:antigravity-id")
+        assertEquals("local:antigravity-id", TrackParser.parse(file).session.airId)
+
+        TrackParser.updateOwner(file, "copilot", "")
         val switched = TrackParser.parse(file)
-        assertEquals("antigravity", switched.owner)
+        assertEquals("copilot", switched.owner)
         assertEquals("active", switched.status)
-        assertEquals("antigravity", switched.session.agent)
+        assertEquals("copilot", switched.session.agent)
+        assertEquals("", switched.session.url)
+        assertEquals("", switched.session.airId)
+
+        TrackParser.updateOwner(file, "codex", "agent-thread-view://4/codex/4de76426/new", "local:codex-id")
+        val withNewTab = TrackParser.parse(file)
+        assertEquals("codex", withNewTab.owner)
+        assertEquals("local:codex-id", withNewTab.session.airId)
 
         TrackParser.updateOwner(file, "none")
         val idle = TrackParser.parse(file)

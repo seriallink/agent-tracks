@@ -214,7 +214,7 @@ object TrackParser {
         return file
     }
 
-    fun updateOwner(file: Path, newOwner: String, sessionUrl: String? = null) {
+    fun updateOwner(file: Path, newOwner: String, sessionUrl: String? = null, airId: String? = null) {
         val raw = Files.readString(file).replace("\r\n", "\n")
         val match = FRONTMATTER_RE.find(raw) ?: return
         var fm = match.groupValues[1]
@@ -229,6 +229,7 @@ object TrackParser {
         if (sessionUrl != null) {
             fm = replaceOrAddNestedKey(fm, "session", "agent", ownerLower)
             fm = replaceOrAddNestedKey(fm, "session", "url", "\"$sessionUrl\"")
+            fm = replaceOrAddNestedKey(fm, "session", "air_id", "\"${airId.orEmpty()}\"")
         }
 
         val updated = "---\n$fm\n---\n$body"

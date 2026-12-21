@@ -426,7 +426,12 @@ private class TracksPanel(private val project: Project) : JPanel(BorderLayout())
         val agentId = AgentInfo.KNOWN.firstOrNull { it.label.equals(chosen, ignoreCase = true) }?.id
             ?: chosen.trim().lowercase()
         val targetOpenTab = TabNavigator.findOpenTab(project, track, agentId)
-        TrackParser.updateOwner(track.file, agentId, targetOpenTab?.url ?: "")
+        TrackParser.updateOwner(
+            file = track.file,
+            newOwner = agentId,
+            sessionUrl = targetOpenTab?.url ?: "",
+            airId = targetOpenTab?.localSessionId ?: "",
+        )
         val cmd = "/handoff take ${track.track}"
         TabNavigator.copyToClipboard(cmd)
         reload()
@@ -519,10 +524,7 @@ private class TracksPanel(private val project: Project) : JPanel(BorderLayout())
             return
         }
         val localId = TabNavigator.extractLocalSessionId(vf)
-        TrackParser.updateOwner(track.file, agent, vf.url)
-        if (localId.isNotBlank()) {
-            TrackParser.updateSessionUrl(track.file, agent, vf.url, localId)
-        }
+        TrackParser.updateOwner(track.file, agent, vf.url, localId)
         reload()
         statusLabel.text = "Linked '${track.title}' to ${AgentInfo.labelFor(agent)} tab '${vf.presentableName}'."
     }
