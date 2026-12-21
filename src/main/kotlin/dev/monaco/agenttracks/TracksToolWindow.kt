@@ -204,7 +204,7 @@ private class TracksPanel(private val project: Project) : JPanel(BorderLayout())
             add(iconAction("Columns", "Show or hide table columns", AllIcons.General.GearPlain) {
                 showColumnsPopup(toolbarComponentRef ?: this@TracksPanel, 0, (toolbarComponentRef?.height ?: 24))
             })
-            add(iconAction("Update Plugin", "Install latest local build of Agent Tracks in 1 click", AllIcons.Vcs.Fetch) {
+            add(iconAction("Update Plugin", "Install latest local build of Agent Tracks in 1 click", AllIcons.Ide.Notification.PluginUpdate) {
                 PluginSelfUpdater.checkAndInstall(project, this@TracksPanel) { msg ->
                     statusLabel.text = msg
                 }
