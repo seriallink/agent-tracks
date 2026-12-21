@@ -221,7 +221,10 @@ private class TracksPanel(private val project: Project) : JPanel(BorderLayout())
 
         table.setSelectionMode(ListSelectionModel.SINGLE_SELECTION)
         table.autoCreateRowSorter = true
-        table.rowHeight = JBUI.scale(24)
+        table.rowHeight = JBUI.scale(28)
+        table.setShowGrid(false)
+        table.intercellSpacing = Dimension(0, 0)
+        table.tableHeader.preferredSize = Dimension(table.tableHeader.preferredSize.width, JBUI.scale(28))
         table.setDefaultRenderer(Any::class.java, TrackCellRenderer(model))
         applyColumnWidths()
 
@@ -639,6 +642,7 @@ private class TrackCellRenderer(private val model: TracksTableModel) : DefaultTa
 
         icon = if (col == TrackColumn.OWNER) AgentIcons.forAgent(track.owner) else null
         iconTextGap = JBUI.scale(6)
+        border = JBUI.Borders.empty(0, 8)
 
         if (!isSelected) {
             foreground = when {
