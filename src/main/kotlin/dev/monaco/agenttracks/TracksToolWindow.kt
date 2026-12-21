@@ -180,10 +180,11 @@ private class TracksPanel(private val project: Project) : JPanel(BorderLayout())
             add(iconAction("Switch Agent", "Assign another agent as owner, copy /handoff take and focus/open its tab", AllIcons.Actions.SwapPanels) {
                 selectedTrack()?.let { switchOwner(it) }
             })
-            add(iconAction("Link to Active Editor Tab", "Bind the selected track to the currently focused agent tab", AllIcons.Ide.Link) {
+            val linkIcon = IconLoader.getIcon("/icons/linkTab.svg", TracksPanel::class.java)
+            add(iconAction("Link to Active Editor Tab", "Bind the selected track to the currently focused agent tab", linkIcon) {
                 selectedTrack()?.let { linkToActiveTab(it) }
             })
-            add(iconAction("Edit Track (.md)", "Open the selected track's markdown file in the editor", AllIcons.Actions.Edit) {
+            add(iconAction("Edit Track (.md)", "Open the selected track's markdown file in the editor", AllIcons.FileTypes.Text) {
                 selectedTrack()?.let { TabNavigator.openTrackFile(project, it) }
             })
             add(iconAction("Archive / Restore", "Archive the selected track (or restore if archived)", AllIcons.Actions.MoveTo2) {
@@ -502,7 +503,8 @@ private class TracksPanel(private val project: Project) : JPanel(BorderLayout())
             add(iconAction("Switch Agent...", "", AllIcons.Actions.SwapPanels) {
                 switchOwner(track)
             })
-            add(iconAction("Link to Active Editor Tab", "", AllIcons.Ide.Link) {
+            val linkIcon = IconLoader.getIcon("/icons/linkTab.svg", TracksPanel::class.java)
+            add(iconAction("Link to Active Editor Tab", "", linkIcon) {
                 linkToActiveTab(track)
             })
             add(iconAction("Close Other Agent Tabs for '${track.title}'", "", AllIcons.Actions.Close) {
@@ -519,7 +521,7 @@ private class TracksPanel(private val project: Project) : JPanel(BorderLayout())
                 statusLabel.text = "Copied '/handoff take ${track.track}'"
             })
             addSeparator()
-            add(iconAction("Open Track File (.md)", "", AllIcons.Actions.Edit) {
+            add(iconAction("Open Track File (.md)", "", AllIcons.FileTypes.Text) {
                 TabNavigator.openTrackFile(project, track)
             })
             if (track.archived) {
@@ -527,7 +529,7 @@ private class TracksPanel(private val project: Project) : JPanel(BorderLayout())
                     restoreTrack(track)
                 })
             } else {
-                add(iconAction("Rename Track...", "", AllIcons.Actions.EditSource) {
+                add(iconAction("Rename Track...", "", AllIcons.Actions.Edit) {
                     renameTrack(track)
                 })
                 add(iconAction("Archive Track", "", AllIcons.Actions.MoveTo2) {
