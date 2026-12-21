@@ -16,6 +16,7 @@ import com.intellij.openapi.project.DumbAware
 import com.intellij.openapi.project.DumbAwareAction
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.Disposer
+import com.intellij.openapi.util.IconLoader
 import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.openapi.ui.ComboBox
 import com.intellij.openapi.ui.DialogWrapper
@@ -204,7 +205,8 @@ private class TracksPanel(private val project: Project) : JPanel(BorderLayout())
             add(iconAction("Columns", "Show or hide table columns", AllIcons.General.GearPlain) {
                 showColumnsPopup(toolbarComponentRef ?: this@TracksPanel, 0, (toolbarComponentRef?.height ?: 24))
             })
-            add(iconAction("Update Plugin", "Install latest local build of Agent Tracks in 1 click", AllIcons.Ide.Notification.PluginUpdate) {
+            val updateIcon = IconLoader.getIcon("/icons/updatePlugin.svg", TracksPanel::class.java)
+            add(iconAction("Update Plugin", "Install latest local build of Agent Tracks in 1 click", updateIcon) {
                 PluginSelfUpdater.checkAndInstall(project, this@TracksPanel) { msg ->
                     statusLabel.text = msg
                 }
