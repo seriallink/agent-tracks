@@ -187,6 +187,9 @@ private class TracksPanel(private val project: Project) : JPanel(BorderLayout())
             add(iconAction("Edit Track (.md)", "Open the selected track's markdown file in the editor", AllIcons.FileTypes.Text) {
                 selectedTrack()?.let { TabNavigator.openTrackFile(project, it) }
             })
+            add(iconAction("Rename Track", "Rename the selected track and its markdown file", AllIcons.Actions.Edit) {
+                selectedTrack()?.let { if (!it.archived) renameTrack(it) }
+            })
             add(iconAction("Archive / Restore", "Archive the selected track (or restore if archived)", AllIcons.Actions.MoveTo2) {
                 selectedTrack()?.let { if (it.archived) restoreTrack(it) else archiveTrack(it) }
             })
