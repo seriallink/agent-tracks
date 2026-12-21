@@ -289,6 +289,8 @@ private class TracksPanel(private val project: Project) : JPanel(BorderLayout())
         reload()
     }
 
+    private val lastAutoRenameMs = mutableMapOf<String, Long>()
+
     private fun computeActivities(): Map<String, TabActivity> =
         allTracks.mapNotNull { t ->
             if (t.archived) return@mapNotNull null
@@ -304,6 +306,15 @@ private class TracksPanel(private val project: Project) : JPanel(BorderLayout())
                         if (needsUrl) openTab.url else t.session.url,
                         if (needsAirId) openTab.localSessionId else null,
                     )
+                }
+            }
+            // Automatically restore track title if an ACP agent overwrote it with '/handoff take ...'
+            if (TabNavigator.HANDOFF_TITLE_RE.containsMatchIn(openTab.title)) {
+                val now = System.currentTimeMillis()
+                val last = lastAutoRenameMs[openTab.url] ?: 0L
+                if (now - last > 10_000L) {
+                    lastAutoRenameMs[openTab.url] = now
+                    TabNavigator.renameAirSessionIfSupported(project, openTab.file, t.title)
                 }
             }
             "${t.track}|${t.owner.lowercase()}" to openTab.activity
@@ -437,6 +448,7 @@ private class TracksPanel(private val project: Project) : JPanel(BorderLayout())
         reload()
         val updated = model.rows.firstOrNull { it.track == track.track }
         val navMsg = if (updated != null && agentId != "none") {
+            TabNavigator.closeOtherAgentTabsForTrack(project, updated)
             TabNavigator.focusOrOpenForTrack(project, updated, runHandoffIfNew = true)
         } else {
             "Owner set to ${AgentInfo.labelFor(agentId)}."
