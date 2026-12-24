@@ -252,6 +252,7 @@ object TabNavigator {
         track: AgentTrack,
         runHandoffIfNew: Boolean = false,
         contextFile: Path? = null,
+        sendHandoffPrompt: Boolean = true,
     ): String {
         val fem = FileEditorManager.getInstance(project)
         val owner = track.owner.lowercase()
@@ -307,16 +308,20 @@ object TabNavigator {
         val richHandoffPrompt = "$resumeCmd —$contextHint Reply in the conversation's language with the full structured summary inline " +
             "(Goal, Repo/Worktrees/PRs, Done and verified, Next steps, Pending decisions, Do not repeat) " +
             "and preserve existing track notes."
-        copyToClipboard(if (contextFile != null) richHandoffPrompt else resumeCmd)
+        // A brand-new track has nothing to take over: open a tab titled after it, without a prompt.
+        val sendPrompt = runHandoffIfNew && sendHandoffPrompt
+        if (sendHandoffPrompt) copyToClipboard(if (contextFile != null) richHandoffPrompt else resumeCmd)
 
         return when (owner) {
             "claude" -> {
                 val beforeFiles = fem.openFiles.toSet()
                 if (openNewClaudeTab(project)) {
-                    val promptToSend = if (runHandoffIfNew) richHandoffPrompt else null
+                    val promptToSend = if (sendPrompt) richHandoffPrompt else null
                     scheduleClaudeTabSync(project, track, beforeFiles, promptToSend)
                     if (promptToSend != null) {
                         "Opened Claude Code tab '${track.title}' and sending '$resumeCmd'."
+                    } else if (!sendHandoffPrompt) {
+                        "Opened new Claude Code tab '${track.title}'."
                     } else {
                         "Opened new Claude Code tab '${track.title}'. Copied '$resumeCmd'."
                     }
@@ -335,11 +340,16 @@ object TabNavigator {
                     project = project,
                     owner = owner,
                     trackTitle = track.title,
-                    initialPrompt = richHandoffPrompt,
+                    initialPrompt = if (sendPrompt) richHandoffPrompt else null,
                 )
                 if (launched != null) {
-                    scheduleAirTabSync(project, track, beforeFiles)
-                    "Started Air session '${track.title}' ($launched) running '$resumeCmd'."
+                    // A draft only becomes a live session after the first message, so watch it for longer.
+                    scheduleAirTabSync(project, track, beforeFiles, if (sendPrompt) 120_000L else 900_000L)
+                    if (sendPrompt) {
+                        "Started Air session '${track.title}' ($launched) running '$resumeCmd'."
+                    } else {
+                        "Started Air session '${track.title}' ($launched)."
+                    }
                 } else {
                     val pickerOpened = openAirAgentPicker(project)
                     if (!pickerOpened) {
@@ -901,13 +911,17 @@ object TabNavigator {
      * - restores the track title via `renameAirSessionIfSupported` whenever the agent generates an AI title
      *   (e.g. `Take over vulnerability handoff` or `/handoff take vulns`).
      */
-    private fun scheduleAirTabSync(project: Project, track: AgentTrack, beforeFiles: Set<VirtualFile>) {
+    private fun scheduleAirTabSync(
+        project: Project,
+        track: AgentTrack,
+        beforeFiles: Set<VirtualFile>,
+        maxDurationMs: Long = 120_000L,
+    ) {
         var trackedVf: VirtualFile? = null
         var lastSavedUrl = ""
         var lastSavedAirId = ""
         var lastRenameMs = 0L
         val startedAt = System.currentTimeMillis()
-        val maxDurationMs = 120_000L
 
         val timer = Timer(2500, null)
         timer.addActionListener {

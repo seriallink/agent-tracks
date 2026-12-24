@@ -558,7 +558,12 @@ private class TracksPanel(private val project: Project) : JPanel(BorderLayout())
         reload()
         val track = runCatching { TrackParser.parse(created) }.getOrNull() ?: return
         if (track.owner != "none") {
-            statusLabel.text = TabNavigator.focusOrOpenForTrack(project, track, runHandoffIfNew = true)
+            statusLabel.text = TabNavigator.focusOrOpenForTrack(
+                project,
+                track,
+                runHandoffIfNew = true,
+                sendHandoffPrompt = false,
+            )
             refreshOpenIndicators()
         } else {
             TabNavigator.openTrackFile(project, track)
