@@ -152,6 +152,7 @@ private class TracksPanel(private val project: Project) : JPanel(BorderLayout())
     private var allTracks: List<AgentTrack> = emptyList()
     private var unsubscribe: (() -> Unit)? = null
     private var toolbarComponentRef: JComponent? = null
+    private val lastAutoRenameMs = mutableMapOf<String, Long>()
 
     private fun loadHiddenColumns(): Set<String> =
         PropertiesComponent.getInstance()
@@ -301,8 +302,6 @@ private class TracksPanel(private val project: Project) : JPanel(BorderLayout())
         }
         reload()
     }
-
-    private val lastAutoRenameMs = mutableMapOf<String, Long>()
 
     private fun computeActivities(): Map<String, TabActivity> =
         allTracks.mapNotNull { t ->
