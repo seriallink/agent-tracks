@@ -1,5 +1,7 @@
 package dev.monaco.agenttracks
 
+import com.intellij.ide.plugins.IdeaPluginDescriptor
+import com.intellij.ide.plugins.PluginManagerCore
 import com.intellij.openapi.actionSystem.ActionManager
 import com.intellij.openapi.actionSystem.ActionPlaces
 import com.intellij.openapi.actionSystem.ActionUiKind
@@ -14,6 +16,9 @@ import java.util.concurrent.ConcurrentHashMap
 import javax.swing.Icon
 
 internal object AgentIcons {
+    private const val AIR_PLUGIN_ID = "com.intellij.air"
+    private const val ROW_ICON_PROVIDER = "com.intellij.air.frontend.session.toolwindow.ui.AgentThreadRowIconProvider"
+
     private val CLAUDE: Icon = IconLoader.getIcon("/icons/agent_claude.svg", AgentIcons::class.java)
     private val CODEX: Icon = IconLoader.getIcon("/icons/agent_codex.svg", AgentIcons::class.java)
     private val ANTIGRAVITY: Icon = IconLoader.getIcon("/icons/agent_antigravity.svg", AgentIcons::class.java)
@@ -54,11 +59,11 @@ internal object AgentIcons {
 
     private fun probeFromRowIconProvider(project: Project) {
         runCatching {
-            val tw = ToolWindowManager.getInstance(project).getToolWindow("air.threads") ?: return
-            val panel = tw.contentManagerIfCreated?.contents?.firstOrNull()?.component ?: return
-            val airCl = panel.javaClass.classLoader
+            val airCl = airClassLoaders(project).firstOrNull { cl ->
+                runCatching { cl.loadClass(ROW_ICON_PROVIDER) }.isSuccess
+            } ?: return
 
-            val providerCls = airCl.loadClass("com.intellij.air.frontend.session.toolwindow.ui.AgentThreadRowIconProvider")
+            val providerCls = airCl.loadClass(ROW_ICON_PROVIDER)
             val provider = providerCls.getConstructor().newInstance()
             val activityCls = airCl.loadClass("com.intellij.air.shared.core.AgentSessionActivity")
             val readyActivity = activityCls.enumConstants.firstOrNull { it.toString() == "READY" }
@@ -84,17 +89,45 @@ internal object AgentIcons {
                 rawIdsByCanonical[canonical]?.add(0, rawId)
             }
 
+            // Unknown and registry ACP agents get Air's generic icon rather than null; keep our SVG for those.
+            val genericIcon = runCatching {
+                iconMethod.invoke(provider, "acp.registry.agent-tracks-unknown", readyActivity) as? Icon
+            }.getOrNull()
+            fun isGeneric(icon: Icon): Boolean =
+                genericIcon != null && (icon == genericIcon || icon.toString() == genericIcon.toString())
+
             for ((canonical, rawIds) in rawIdsByCanonical) {
                 if (liveIcons.containsKey(canonical)) continue
                 for (rawId in rawIds.distinct()) {
                     val icon = runCatching { iconMethod.invoke(provider, rawId, readyActivity) as? Icon }.getOrNull()
-                    if (icon != null) {
+                    if (icon != null && !isGeneric(icon)) {
                         liveIcons[canonical] = icon
                         break
                     }
                 }
             }
         }
+    }
+
+    // The Agent Sessions panel only exists after its tool window was opened, so also ask the plugin set
+    // for Air's content module class loaders; reflection keeps this working across platform versions.
+    private fun airClassLoaders(project: Project): List<ClassLoader> {
+        val result = LinkedHashSet<ClassLoader>()
+        runCatching {
+            ToolWindowManager.getInstance(project).getToolWindow("air.threads")
+                ?.contentManagerIfCreated?.contents?.firstOrNull()?.component
+                ?.javaClass?.classLoader
+        }.getOrNull()?.let(result::add)
+        runCatching {
+            val pluginSet = PluginManagerCore::class.java.getMethod("getPluginSetOrNull").invoke(null)
+                ?: return@runCatching
+            val modules = pluginSet.javaClass.getMethod("getEnabledModules").invoke(pluginSet) as? List<*>
+                ?: return@runCatching
+            modules.filterIsInstance<IdeaPluginDescriptor>()
+                .filter { it.pluginId.idString == AIR_PLUGIN_ID }
+                .mapNotNullTo(result) { it.pluginClassLoader }
+        }
+        return result.toList()
     }
 
     private fun collectPickerRawAgentIds(project: Project): List<Pair<String, String>> {
