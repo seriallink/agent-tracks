@@ -42,6 +42,8 @@ data class OpenAgentTab(
 )
 
 object TabNavigator {
+    private const val AIR_SEARCH_MAX_MS = 45_000L
+    private const val AIR_SEARCH_STALLED_TICKS = 6
     private val LOG = Logger.getInstance(TabNavigator::class.java)
 
     internal data class CatalogCandidate(
@@ -253,6 +255,7 @@ object TabNavigator {
         runHandoffIfNew: Boolean = false,
         contextFile: Path? = null,
         sendHandoffPrompt: Boolean = true,
+        onAsyncResult: ((String) -> Unit)? = null,
     ): String {
         val fem = FileEditorManager.getInstance(project)
         val owner = track.owner.lowercase()
@@ -284,6 +287,12 @@ object TabNavigator {
             val openedFromCatalog = openClosedAirSessionFromCatalog(project, track)
             if (openedFromCatalog != null) {
                 return "Reopened ${AgentInfo.labelFor(owner)} session '$openedFromCatalog'."
+            }
+            if (!runHandoffIfNew && track.session.airId.isNotBlank() &&
+                (track.session.agent.isBlank() || track.session.agent.equals(owner, ignoreCase = true))
+            ) {
+                searchOlderAirSessions(project, track, onAsyncResult)
+                return "Loading older Agent Sessions to find the ${AgentInfo.labelFor(owner)} session for '${track.title}'..."
             }
         }
 
@@ -333,6 +342,11 @@ object TabNavigator {
             "codex", "antigravity", "copilot" -> {
                 if (!runHandoffIfNew) {
                     ToolWindowManager.getInstance(project).getToolWindow("air.threads")?.activate(null, true)
+                    if (track.session.airId.isNotBlank() || track.session.url.isNotBlank()) {
+                        return "Could not reopen the ${AgentInfo.labelFor(owner)} session for '${track.title}': " +
+                            "Agent Sessions does not list it (yet). Try again once it loads, open it there, " +
+                            "or use Switch Agent to start a new one."
+                    }
                     return "'${track.title}' (${AgentInfo.labelFor(owner)}) not linked yet — open it once in Agent Sessions to link."
                 }
                 val beforeFiles = fem.openFiles.toSet()
@@ -445,9 +459,12 @@ object TabNavigator {
         return created
     }
 
-    private fun listAirCatalogCandidates(project: Project): Pair<Any, List<CatalogCandidate>>? {
+    private fun listAirCatalogCandidates(
+        project: Project,
+        sameWorkspaceOnly: Boolean = true,
+    ): Pair<Any, List<CatalogCandidate>>? {
         val tw = ToolWindowManager.getInstance(project).getToolWindow("air.threads") ?: return null
-        val panel = tw.contentManagerIfCreated?.contents?.firstOrNull()?.component ?: return null
+        val panel = tw.contentManager.contents.firstOrNull()?.component ?: return null
 
         val summaries = mutableListOf<Any>()
 
@@ -504,7 +521,7 @@ object TabNavigator {
             val wsStr = runCatching {
                 summary.javaClass.getMethod("getWorkspaceId").invoke(summary)?.toString()
             }.getOrNull()?.replace("\\", "/")?.lowercase()
-            if (projBase != null && wsStr != null && wsStr.contains(":/") && !wsStr.contains(projBase)) {
+            if (sameWorkspaceOnly && projBase != null && wsStr != null && wsStr.contains(":/") && !wsStr.contains(projBase)) {
                 continue
             }
 
@@ -514,51 +531,125 @@ object TabNavigator {
     }
 
     /**
-     * Reopens a closed Air session directly by its saved `LocalSessionId` string, reconstructing
-     * `SessionRowId(SessionWorkspaceId(projectDir), LocalSessionIdentity(projectDir, LocalSessionId(id)))`.
-     * Works even when the session is folded behind "Show more..." in Agent Sessions.
+     * Reopens a closed Air session by its saved `LocalSessionId`, using the row id Air itself lists for it
+     * (in any workspace, including sessions folded behind "Show more..."). Returns false when Air does not
+     * list the session, since Air silently ignores a request to open a row missing from its snapshot.
      */
-    @Suppress("UNCHECKED_CAST")
     private fun openAirSessionByLocalId(project: Project, localSessionId: String): Boolean {
-        val projectDir = project.basePath ?: return false
         return runCatching {
-            val tw = ToolWindowManager.getInstance(project).getToolWindow("air.threads") ?: return false
-            val panel = tw.contentManagerIfCreated?.contents?.firstOrNull()?.component ?: return false
-            val controller = getDeclaredFieldUpHierarchy(panel, "interactionController") ?: return false
-            val openThread = getDeclaredFieldUpHierarchy(controller, "openThread") ?: return false
-            val airCl = panel.javaClass.classLoader
-
-            val wsCls = airCl.loadClass("com.intellij.air.shared.core.identity.SessionWorkspaceId")
-            val lsidCls = airCl.loadClass("com.intellij.air.shared.core.identity.LocalSessionId")
-            val lsiCls = airCl.loadClass("com.intellij.air.shared.core.identity.LocalSessionIdentity")
-            val rowIdCls = airCl.loadClass("com.intellij.air.shared.core.identity.SessionRowId")
-
-            val wsId = wsCls.getConstructor(String::class.java).newInstance(projectDir)
-            val lsid = lsidCls.getConstructor(String::class.java).newInstance(localSessionId)
-            val lsi = lsiCls.getConstructor(String::class.java, lsidCls).newInstance(projectDir, lsid)
-            val rowId = rowIdCls.getConstructor(wsCls, lsiCls).newInstance(wsId, lsi)
-
-            val entryPointCls = airCl.loadClass("com.intellij.air.shared.threads.AgentEntryPoint")
-            val openModeCls = airCl.loadClass("com.intellij.air.shared.threads.model.AgentThreadViewOpenMode")
-            val entryPoint = entryPointCls.enumConstants.firstOrNull { it.toString() == "TREE_ROW" }
-                ?: entryPointCls.enumConstants.first()
-            val openMode = openModeCls.enumConstants.firstOrNull { it.toString() == "OPEN_AND_FOCUS" }
-                ?: openModeCls.enumConstants.first()
-
-            val fn = openThread as? Function4<Any?, Any?, Any?, Any?, Any?>
-            if (fn != null) {
-                fn.invoke(rowId, project, entryPoint, openMode)
-            } else {
-                val invokeMethod = openThread.javaClass.methods.firstOrNull {
-                    it.name == "invoke" && it.parameterCount == 4
-                } ?: return false
-                invokeMethod.isAccessible = true
-                invokeMethod.invoke(openThread, rowId, project, entryPoint, openMode)
+            val (panel, candidates) = listAirCatalogCandidates(project, sameWorkspaceOnly = false) ?: return false
+            val match = candidates.firstOrNull { localIdOf(it.rowId) == localSessionId }
+            if (match == null) {
+                LOG.info(
+                    "AgentTracks: Air session $localSessionId is not among the ${candidates.size} sessions " +
+                        "in the Agent Sessions snapshot",
+                )
+                return false
             }
-            true
+            openAirRow(project, panel, match.rowId)
         }.onFailure { err ->
             LOG.warn("AgentTracks: openAirSessionByLocalId failed for id=$localSessionId", err)
         }.getOrDefault(false)
+    }
+
+    /**
+     * Air only lists the most recent sessions until "Show more..." is clicked, and refuses to open a row it
+     * does not list. Requests one more page at a time until the track's `air_id` appears, then opens it.
+     * Gives up when the list stops growing or after [AIR_SEARCH_MAX_MS].
+     */
+    private fun searchOlderAirSessions(project: Project, track: AgentTrack, onResult: ((String) -> Unit)?) {
+        val localId = track.session.airId
+        val label = AgentInfo.labelFor(track.owner)
+        val startedAt = System.currentTimeMillis()
+        var sizeAtLastRequest = -1
+        var stalledTicks = 0
+
+        val timer = Timer(700, null)
+        fun finish(message: String) {
+            timer.stop()
+            onResult?.invoke(message)
+        }
+        timer.addActionListener {
+            if (project.isDisposed) {
+                timer.stop()
+                return@addActionListener
+            }
+            val (panel, candidates) = runCatching {
+                listAirCatalogCandidates(project, sameWorkspaceOnly = false)
+            }.getOrNull() ?: return@addActionListener finish(
+                "Could not reopen the $label session for '${track.title}': Agent Sessions is not available.",
+            )
+            val match = candidates.firstOrNull { localIdOf(it.rowId) == localId }
+            if (match != null) {
+                val opened = runCatching { openAirRow(project, panel, match.rowId) }.getOrDefault(false)
+                return@addActionListener finish(
+                    if (opened) "Reopened $label session '${track.title}'."
+                    else "Found the $label session for '${track.title}' but Air did not open it.",
+                )
+            }
+            val timedOut = System.currentTimeMillis() - startedAt > AIR_SEARCH_MAX_MS
+            if (candidates.size > sizeAtLastRequest) {
+                stalledTicks = 0
+                sizeAtLastRequest = candidates.size
+                if (!timedOut && requestMoreAirSessions(project, panel)) return@addActionListener
+            } else if (++stalledTicks < AIR_SEARCH_STALLED_TICKS && !timedOut) {
+                return@addActionListener
+            }
+            LOG.info("AgentTracks: Air session $localId not found after loading ${candidates.size} sessions")
+            ToolWindowManager.getInstance(project).getToolWindow("air.threads")?.activate(null, true)
+            finish(
+                "Could not reopen the $label session for '${track.title}': Agent Sessions does not list it " +
+                    "among ${candidates.size} sessions. Use Switch Agent to start a new one.",
+            )
+        }
+        timer.initialDelay = 0
+        timer.isRepeats = true
+        timer.start()
+    }
+
+    /** Asks Air's Agent Sessions for one more page, as its "Show more..." row does; false when it cannot. */
+    private fun requestMoreAirSessions(project: Project, panel: Any): Boolean = runCatching {
+        val cl = panel.javaClass.classLoader
+        val actions = cl.loadClass("com.intellij.air.frontend.session.toolwindow.ui.SessionTreePagingActionsKt")
+        val wsCls = cl.loadClass("com.intellij.air.shared.core.identity.SessionWorkspaceId")
+        val workspace = wsCls.getConstructor(String::class.java).newInstance(project.basePath)
+        // Only the active view mode (tree or flat list) reacts; the other request is a no-op.
+        val tree = actions.getMethod("showMoreTreeSessions", wsCls).invoke(null, workspace) as? Boolean ?: false
+        val flat = actions.getMethod("showMoreFlattenedTreeSessions").invoke(null) as? Boolean ?: false
+        tree || flat
+    }.onFailure { err ->
+        LOG.warn("AgentTracks: could not request more Air sessions", err)
+    }.getOrDefault(false)
+
+    private fun localIdOf(rowId: Any): String = runCatching {
+        val lsi = rowId.javaClass.getMethod("getLocalSessionIdentity").invoke(rowId)
+        val lsid = lsi?.javaClass?.getMethod("getLocalSessionId")?.invoke(lsi)
+        lsid?.javaClass?.getMethod("getValue")?.invoke(lsid)?.toString()
+    }.getOrNull().orEmpty()
+
+    @Suppress("UNCHECKED_CAST")
+    private fun openAirRow(project: Project, panel: Any, rowId: Any): Boolean {
+        val controller = getDeclaredFieldUpHierarchy(panel, "interactionController") ?: return false
+        val openThread = getDeclaredFieldUpHierarchy(controller, "openThread") ?: return false
+        val airCl = panel.javaClass.classLoader
+        val entryPointCls = airCl.loadClass("com.intellij.air.shared.threads.AgentEntryPoint")
+        val openModeCls = airCl.loadClass("com.intellij.air.shared.threads.model.AgentThreadViewOpenMode")
+        val entryPoint = entryPointCls.enumConstants.firstOrNull { it.toString() == "TREE_ROW" }
+            ?: entryPointCls.enumConstants.first()
+        val openMode = openModeCls.enumConstants.firstOrNull { it.toString() == "OPEN_AND_FOCUS" }
+            ?: openModeCls.enumConstants.first()
+
+        val fn = openThread as? Function4<Any?, Any?, Any?, Any?, Any?>
+        if (fn != null) {
+            fn.invoke(rowId, project, entryPoint, openMode)
+        } else {
+            val invokeMethod = openThread.javaClass.methods.firstOrNull {
+                it.name == "invoke" && it.parameterCount == 4
+            } ?: return false
+            invokeMethod.isAccessible = true
+            invokeMethod.invoke(openThread, rowId, project, entryPoint, openMode)
+        }
+        return true
     }
 
     /**
@@ -572,31 +663,10 @@ object TabNavigator {
             val (panel, candidates) = listAirCatalogCandidates(project) ?: return null
             val best = selectBestCatalogCandidate(candidates, candidateNames(track), track.owner) ?: return null
 
-            val controller = getDeclaredFieldUpHierarchy(panel, "interactionController") ?: return null
-            val openThread = getDeclaredFieldUpHierarchy(controller, "openThread") ?: return null
-            val airCl = panel.javaClass.classLoader
-            val entryPointCls = airCl.loadClass("com.intellij.air.shared.threads.AgentEntryPoint")
-            val openModeCls = airCl.loadClass("com.intellij.air.shared.threads.model.AgentThreadViewOpenMode")
-            val entryPoint = entryPointCls.enumConstants.firstOrNull { it.toString() == "TREE_ROW" }
-                ?: entryPointCls.enumConstants.first()
-            val openMode = openModeCls.enumConstants.firstOrNull { it.toString() == "OPEN_AND_FOCUS" }
-                ?: openModeCls.enumConstants.first()
-
-            val fn = openThread as? Function4<Any?, Any?, Any?, Any?, Any?>
-            if (fn != null) {
-                fn.invoke(best.rowId, project, entryPoint, openMode)
-            } else {
-                val invokeMethod = openThread.javaClass.methods.firstOrNull {
-                    it.name == "invoke" && it.parameterCount == 4
-                } ?: return null
-                invokeMethod.isAccessible = true
-                invokeMethod.invoke(openThread, best.rowId, project, entryPoint, openMode)
-            }
+            if (!openAirRow(project, panel, best.rowId)) return null
             // Persist LocalSessionId from rowId so future reopens bypass "Show more..." pagination
             runCatching {
-                val lsi = best.rowId.javaClass.getMethod("getLocalSessionIdentity").invoke(best.rowId)
-                val lsid = lsi?.javaClass?.getMethod("getLocalSessionId")?.invoke(lsi)
-                val idVal = lsid?.javaClass?.getMethod("getValue")?.invoke(lsid)?.toString().orEmpty()
+                val idVal = localIdOf(best.rowId)
                 if (idVal.isNotBlank()) {
                     TrackParser.updateSessionUrl(track.file, track.owner, track.session.url, idVal)
                 }

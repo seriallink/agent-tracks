@@ -493,7 +493,10 @@ private class TracksPanel(private val project: Project) : JPanel(BorderLayout())
     }
 
     private fun focusTrack(track: AgentTrack) {
-        val msg = TabNavigator.focusOrOpenForTrack(project, track)
+        val msg = TabNavigator.focusOrOpenForTrack(project, track, onAsyncResult = { result ->
+            statusLabel.text = result
+            refreshOpenIndicators()
+        })
         if (msg.contains("not linked yet")) {
             val ownerLabel = AgentInfo.labelFor(track.owner)
             val answer = Messages.showYesNoDialog(
