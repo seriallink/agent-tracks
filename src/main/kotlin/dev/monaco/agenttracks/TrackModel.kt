@@ -1,5 +1,7 @@
 package dev.monaco.agenttracks
 
+import com.intellij.openapi.application.ApplicationManager
+import com.intellij.openapi.vfs.LocalFileSystem
 import java.nio.file.Files
 import java.nio.file.Path
 import java.time.OffsetDateTime
@@ -53,6 +55,13 @@ data class AgentTrack(
 )
 
 object TrackParser {
+    // Track files are written with java.nio, which the VFS only notices on its next refresh; the Tracks panel
+    // reloads on VFS events, so refresh right away or it keeps acting on the previous content.
+    private fun refreshInIde(file: Path) {
+        if (ApplicationManager.getApplication() == null) return
+        runCatching { LocalFileSystem.getInstance().refreshNioFiles(listOf(file)) }
+    }
+
     private val FRONTMATTER_RE = Regex("^---\\n([\\s\\S]*?)\\n---\\n?([\\s\\S]*)$")
     private val KV_RE = Regex("^([\\w-]+):\\s*(.*)$")
     private val LIST_ITEM_RE = Regex("^-\\s*([\\w-]+):\\s*(.*)$")
@@ -211,6 +220,7 @@ object TrackParser {
             appendLine("- None.")
         }
         Files.writeString(file, content)
+        refreshInIde(file)
         return file
     }
 
@@ -234,6 +244,7 @@ object TrackParser {
 
         val updated = "---\n$fm\n---\n$body"
         Files.writeString(file, updated)
+        refreshInIde(file)
     }
 
     fun updateSessionUrl(file: Path, agent: String, sessionUrl: String, airId: String? = null) {
@@ -252,6 +263,7 @@ object TrackParser {
         val updated = "---\n$fm\n---\n$body"
         if (updated != raw) {
             Files.writeString(file, updated)
+            refreshInIde(file)
         }
     }
 
@@ -271,6 +283,7 @@ object TrackParser {
         val target = file.parent.resolve("$newSlug.md")
         val updated = "---\n$fm\n---\n$body"
         Files.writeString(target, updated)
+        refreshInIde(target)
         if (target != file) {
             Files.deleteIfExists(file)
         }

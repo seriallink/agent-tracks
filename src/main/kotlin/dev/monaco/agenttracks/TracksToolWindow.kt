@@ -492,7 +492,9 @@ private class TracksPanel(private val project: Project) : JPanel(BorderLayout())
         }
     }
 
-    private fun focusTrack(track: AgentTrack) {
+    private fun focusTrack(listed: AgentTrack) {
+        // The listed copy can predate the session URL written right after New Track opened the tab.
+        val track = runCatching { TrackParser.parse(listed.file) }.getOrNull() ?: listed
         val msg = TabNavigator.focusOrOpenForTrack(project, track, onAsyncResult = { result ->
             statusLabel.text = result
             refreshOpenIndicators()
