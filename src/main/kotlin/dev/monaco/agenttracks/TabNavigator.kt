@@ -813,6 +813,19 @@ object TabNavigator {
 
     fun renameClaudeTab(project: Project, vf: VirtualFile, newTitle: String) {
         if (newTitle.isBlank()) return
+        // swttch replaces the display name with the session's generated title unless the tab has a custom
+        // title, which is what its own rename stores.
+        runCatching {
+            val tabId = vf.javaClass.getMethod("getTabId").invoke(vf) as? String ?: return@runCatching
+            val serviceCls = vf.javaClass.classLoader
+                .loadClass("com.github.yhk1038.claudecodegui.services.EditorTabStateService")
+            val companion = serviceCls.getField("Companion").get(null)
+            val service = companion.javaClass.getMethod("getInstance", Project::class.java).invoke(companion, project)
+            serviceCls.getMethod("setCustomTitle", String::class.java, String::class.java)
+                .invoke(service, tabId, newTitle)
+        }.onFailure { err ->
+            LOG.warn("AgentTracks: could not store the custom title of Claude Code tab '${vf.name}'", err)
+        }
         applyTrackTitleIfSupported(vf, newTitle)
         runCatching { FileEditorManagerEx.getInstanceEx(project).updateFilePresentation(vf) }
     }
