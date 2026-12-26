@@ -27,6 +27,9 @@ import javax.swing.Timer
 enum class TabActivity {
     CLOSED,
     OPEN,
+
+    /** The turn ended, but commands or subagents it started are still running. */
+    BACKGROUND,
     WORKING,
     UNREAD,
     NEEDS_ACTION,
@@ -164,7 +167,10 @@ object TabNavigator {
                 "AWAITING" -> TabActivity.NEEDS_ACTION
                 "UNREAD" -> TabActivity.UNREAD
                 "WORKING" -> TabActivity.WORKING
-                else -> TabActivity.OPEN
+                else -> {
+                    val path = runCatching { vf.javaClass.getMethod("getCurrentPath").invoke(vf) as? String }.getOrNull()
+                    if (BackgroundTasks.count(path.orEmpty()) > 0) TabActivity.BACKGROUND else TabActivity.OPEN
+                }
             }
         }
 
@@ -254,7 +260,8 @@ object TabNavigator {
         track: AgentTrack,
         runHandoffIfNew: Boolean = false,
         contextFile: Path? = null,
-        sendHandoffPrompt: Boolean = true,
+        verb: String = "take",
+        model: AgentModel? = null,
         onAsyncResult: ((String) -> Unit)? = null,
     ): String {
         val fem = FileEditorManager.getInstance(project)
@@ -310,27 +317,28 @@ object TabNavigator {
         }
 
         // 3. No existing tab for this owner -> copy resume command & open a new tab for that agent
-        val resumeCmd = "/handoff take ${track.track}"
+        val resumeCmd = "/handoff $verb ${track.track}"
         val contextHint = contextFile?.let {
             " First read `${it.toString().replace("\\", "/")}` (recent turns exported from the previous agent) so you continue directly from the real conversation."
         }.orEmpty()
-        val richHandoffPrompt = "$resumeCmd —$contextHint Reply in the conversation's language with the full structured summary inline " +
-            "(Goal, Repo/Worktrees/PRs, Done and verified, Next steps, Pending decisions, Do not repeat) " +
-            "and preserve existing track notes."
-        // A brand-new track has nothing to take over: open a tab titled after it, without a prompt.
-        val sendPrompt = runHandoffIfNew && sendHandoffPrompt
-        if (sendHandoffPrompt) copyToClipboard(if (contextFile != null) richHandoffPrompt else resumeCmd)
+        // A new track has nothing to take over; the skill agrees its goal and scope with the user instead.
+        val richHandoffPrompt = if (verb != "take") {
+            resumeCmd
+        } else {
+            "$resumeCmd —$contextHint Reply in the conversation's language with the full structured summary inline " +
+                "(Goal, Repo/Worktrees/PRs, Done and verified, Next steps, Pending decisions, Do not repeat) " +
+                "and preserve existing track notes."
+        }
+        copyToClipboard(if (contextFile != null) richHandoffPrompt else resumeCmd)
 
         return when (owner) {
             "claude" -> {
                 val beforeFiles = fem.openFiles.toSet()
                 if (openNewClaudeTab(project)) {
-                    val promptToSend = if (sendPrompt) richHandoffPrompt else null
-                    scheduleClaudeTabSync(project, track, beforeFiles, promptToSend)
+                    val promptToSend = if (runHandoffIfNew) richHandoffPrompt else null
+                    scheduleClaudeTabSync(project, track, beforeFiles, promptToSend, model)
                     if (promptToSend != null) {
                         "Opened Claude Code tab '${track.title}' and sending '$resumeCmd'."
-                    } else if (!sendHandoffPrompt) {
-                        "Opened new Claude Code tab '${track.title}'."
                     } else {
                         "Opened new Claude Code tab '${track.title}'. Copied '$resumeCmd'."
                     }
@@ -354,16 +362,12 @@ object TabNavigator {
                     project = project,
                     owner = owner,
                     trackTitle = track.title,
-                    initialPrompt = if (sendPrompt) richHandoffPrompt else null,
+                    initialPrompt = richHandoffPrompt,
+                    model = model,
                 )
                 if (launched != null) {
-                    // A draft only becomes a live session after the first message, so watch it for longer.
-                    scheduleAirTabSync(project, track, beforeFiles, if (sendPrompt) 120_000L else 900_000L)
-                    if (sendPrompt) {
-                        "Started Air session '${track.title}' ($launched) running '$resumeCmd'."
-                    } else {
-                        "Started Air session '${track.title}' ($launched)."
-                    }
+                    scheduleAirTabSync(project, track, beforeFiles)
+                    "Started Air session '${track.title}' ($launched) running '$resumeCmd'."
                 } else {
                     val pickerOpened = openAirAgentPicker(project)
                     if (!pickerOpened) {
@@ -831,6 +835,71 @@ object TabNavigator {
     }
 
     /**
+     * Sends [command] to the Claude Code session of [track], reopening its tab or starting a session when needed.
+     * A tab loads its page only when shown, so it may be selected for a moment; the user's tab comes back after.
+     */
+    fun sendToClaudeTrack(project: Project, track: AgentTrack, command: String) {
+        val editors = FileEditorManager.getInstance(project)
+        val previous = editors.selectedFiles.firstOrNull()
+        if (findOpenTab(project, track) == null) {
+            val message = focusOrOpenForTrack(project, track, runHandoffIfNew = true, verb = "start")
+            if (!message.startsWith("Reopened")) return
+        }
+        val tab = findOpenTab(project, track)?.file ?: return
+        if (trySendPromptToClaudeTab(project, tab, command, keepDraft = true)) return
+
+        editors.openFile(tab, true)
+        sendWhenLoaded(project, tab, command) {
+            // The page still has to type and submit the command.
+            Timer(3_000) {
+                if (!project.isDisposed && previous != null && previous.isValid && editors.selectedFiles.firstOrNull() == tab) {
+                    editors.openFile(previous, true)
+                }
+            }.apply { isRepeats = false }.start()
+        }
+    }
+
+    /** Retries for 30 seconds, then calls [onDone] with whether the page took the command. */
+    private fun sendWhenLoaded(project: Project, vf: VirtualFile, command: String, onDone: (Boolean) -> Unit) {
+        val deadline = System.currentTimeMillis() + 30_000L
+        val timer = Timer(500, null)
+        timer.addActionListener {
+            if (project.isDisposed) {
+                timer.stop()
+                return@addActionListener
+            }
+            // A click on send could press the stop button of a session that is working.
+            val sent = detectActivity(vf) != TabActivity.WORKING &&
+                trySendPromptToClaudeTab(project, vf, command, keepDraft = true)
+            if (sent || System.currentTimeMillis() > deadline) {
+                timer.stop()
+                onDone(sent)
+            }
+        }
+        timer.start()
+    }
+
+    /**
+     * Renames the session behind an open tab of [track], not only the tab. Claude Code keeps its own session
+     * title, so the tab gets `/rename`, as if typed; it is skipped when the message box holds a draft.
+     * A tab restored by the IDE loads its page only when shown, so it is selected and given time to load;
+     * [onTimeout] runs if it never does. Returns false when no tab is open.
+     */
+    fun renameOpenSession(project: Project, track: AgentTrack, onTimeout: () -> Unit): Boolean {
+        val tab = findOpenTab(project, track) ?: return false
+        if (tab.agent != "claude") return renameAirSessionIfSupported(project, tab.file, track.title)
+        renameClaudeTab(project, tab.file, track.title)
+        val title = track.title.replace(Regex("\\s+"), " ")
+        val command = "/rename $title"
+        val idle = tab.activity != TabActivity.WORKING
+        if (idle && trySendPromptToClaudeTab(project, tab.file, command, keepDraft = true)) return true
+
+        FileEditorManager.getInstance(project).openFile(tab.file, true)
+        sendWhenLoaded(project, tab.file, command) { sent -> if (!sent) onTimeout() }
+        return true
+    }
+
+    /**
      * After invoking `ClaudeCode.NewTab`, captures the newly opened `ClaudeCodeVirtualFile`,
      * saves its `claude-code://` URL, keeps its display name set to `track.title` while the webview
      * initializes, and (when `initialPrompt` is set) injects and submits the prompt via JCEF once loaded.
@@ -840,6 +909,7 @@ object TabNavigator {
         track: AgentTrack,
         beforeFiles: Set<VirtualFile>,
         initialPrompt: String? = null,
+        model: AgentModel? = null,
     ) {
         var trackedVf: VirtualFile? = null
         var urlSaved = false
@@ -868,9 +938,7 @@ object TabNavigator {
                 renameClaudeTab(project, vf, track.title)
             }
             if (!promptDispatched && !initialPrompt.isNullOrBlank()) {
-                if (trySendPromptToClaudeTab(project, vf, initialPrompt)) {
-                    promptDispatched = true
-                }
+                promptDispatched = trySendPromptsToClaudeTab(project, vf, firstMessages(track.title, model?.id ?: AgentModels.claudeDefaultOverride(), initialPrompt))
             }
         }
         timer.initialDelay = 400
@@ -879,10 +947,46 @@ object TabNavigator {
     }
 
     /**
-     * Sends a prompt to a loaded `swttch` (`ClaudeCodeFileEditor`) JCEF webview once the page is ready.
-     * Uses a DOM guard (`window.__agentTracksSent`) so the prompt is never submitted twice.
+     * The messages that start a Claude Code session, each with the text its answer shows. Claude Code titles a
+     * session after its first message, so the title is set first; /model applies to that session only.
      */
-    private fun trySendPromptToClaudeTab(project: Project, vf: VirtualFile, prompt: String): Boolean {
+    internal fun firstMessages(title: String, model: String?, prompt: String): List<Pair<String, String>> =
+        listOfNotNull(
+            "/rename ${title.replace(Regex("\\s+"), " ")}" to "Session renamed to",
+            model?.let { "/model $it" to "Set model to" },
+            prompt to "",
+        )
+
+    /** Queues [messages] in the tab's page, each waiting for the answer of the one before. */
+    private fun trySendPromptsToClaudeTab(
+        project: Project,
+        vf: VirtualFile,
+        messages: List<Pair<String, String>>,
+    ): Boolean = messages.withIndex().all { (i, message) ->
+        // A later message waits longer, so that it cannot overtake one whose own wait ran out.
+        trySendPromptToClaudeTab(
+            project,
+            vf,
+            message.first,
+            afterText = if (i == 0) "" else messages[i - 1].second,
+            maxWaitSeconds = 20 * i,
+        )
+    }
+
+    /**
+     * Sends a prompt to a loaded `swttch` (`ClaudeCodeFileEditor`) JCEF webview once the page is ready.
+     * Uses a DOM guard (`window.__agentTracksSent`) so that one call never submits the prompt twice. With
+     * [keepDraft], nothing is sent when the message box already has text. With [afterText], it waits up to
+     * [maxWaitSeconds] for that text to appear in the conversation.
+     */
+    private fun trySendPromptToClaudeTab(
+        project: Project,
+        vf: VirtualFile,
+        prompt: String,
+        keepDraft: Boolean = false,
+        afterText: String = "",
+        maxWaitSeconds: Int = 0,
+    ): Boolean {
         return runCatching {
             val editors = FileEditorManager.getInstance(project).getEditors(vf)
             val editor = editors.firstOrNull { it.javaClass.name.contains("ClaudeCodeFileEditor") } ?: return false
@@ -912,11 +1016,21 @@ object TabNavigator {
                 .replace("\"", "\\\"")
                 .replace("\n", "\\n")
                 .replace("\r", "")
+            val sendId = System.nanoTime().toString()
             val js = """
                 (function() {
-                  if (window.__agentTracksSent) return;
+                  var sendId = "$sendId";
                   var promptText = "$escaped";
                   var tries = 0;
+                  var afterText = "$afterText";
+                  var waits = 0;
+                  function start() {
+                    if (afterText && document.body.textContent.indexOf(afterText) < 0 && ++waits < ${maxWaitSeconds * 4}) {
+                      setTimeout(start, 250);
+                      return;
+                    }
+                    setTimeout(attempt, 600);
+                  }
                   function findComposer() {
                     var list = document.querySelectorAll('textarea:not([disabled]), [contenteditable="true"], [role="textbox"]');
                     for (var i = list.length - 1; i >= 0; i--) {
@@ -938,15 +1052,20 @@ object TabNavigator {
                     return null;
                   }
                   function attempt() {
-                    if (window.__agentTracksSent) return;
+                    if (window.__agentTracksSent === sendId) return;
                     var el = findComposer();
                     if (!el) {
                       if (++tries < 30) setTimeout(attempt, 350);
                       else console.log('[AgentTracks] composer input not found');
                       return;
                     }
-                    window.__agentTracksSent = true;
-                    console.log('[AgentTracks] injecting handoff prompt into ' + el.tagName);
+                    window.__agentTracksSent = sendId;
+                    var draft = (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT') ? el.value : el.textContent;
+                    if ($keepDraft && draft && draft.trim()) {
+                      console.log('[AgentTracks] message box has a draft, nothing sent');
+                      return;
+                    }
+                    console.log('[AgentTracks] injecting prompt into ' + el.tagName);
                     el.focus();
                     if (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT') {
                       var proto = el.tagName === 'TEXTAREA' ? window.HTMLTextAreaElement.prototype : window.HTMLInputElement.prototype;
@@ -975,11 +1094,11 @@ object TabNavigator {
                       }
                     }, 900);
                   }
-                  setTimeout(attempt, 600);
+                  start();
                 })();
             """.trimIndent()
 
-            LOG.info("AgentTracks: dispatching handoff JS into Claude Code tab '${vf.presentableName}'")
+            LOG.info("AgentTracks: dispatching prompt JS into Claude Code tab '${vf.presentableName}'")
             execJs.invoke(cefBrowser, js, "", 0)
             true
         }.onFailure { err ->
@@ -994,17 +1113,13 @@ object TabNavigator {
      * - restores the track title via `renameAirSessionIfSupported` whenever the agent generates an AI title
      *   (e.g. `Take over vulnerability handoff` or `/handoff take vulns`).
      */
-    private fun scheduleAirTabSync(
-        project: Project,
-        track: AgentTrack,
-        beforeFiles: Set<VirtualFile>,
-        maxDurationMs: Long = 120_000L,
-    ) {
+    private fun scheduleAirTabSync(project: Project, track: AgentTrack, beforeFiles: Set<VirtualFile>) {
         var trackedVf: VirtualFile? = null
         var lastSavedUrl = ""
         var lastSavedAirId = ""
         var lastRenameMs = 0L
         val startedAt = System.currentTimeMillis()
+        val maxDurationMs = 120_000L
 
         val timer = Timer(2500, null)
         timer.addActionListener {
@@ -1072,6 +1187,7 @@ object TabNavigator {
         owner: String,
         trackTitle: String,
         initialPrompt: String?,
+        model: AgentModel? = null,
     ): String? {
         return runCatching {
             val action = ActionManager.getInstance().getAction("AgentThreads.MainToolbar.NewThread") ?: return null
@@ -1114,11 +1230,12 @@ object TabNavigator {
             }
             if (matchedRow == null) return null
 
-            val baseProfile = runCatching { matchedRow.javaClass.getField("directLaunchProfile").get(matchedRow) }.getOrNull()
+            val rowProfile = runCatching { matchedRow.javaClass.getField("directLaunchProfile").get(matchedRow) }.getOrNull()
                 ?: runCatching { matchedRow.javaClass.getField("launchProfile").get(matchedRow) }.getOrNull()
                 ?: return null
 
             val airCl = surface.javaClass.classLoader
+            val baseProfile = if (model == null) rowProfile else withModel(airCl, rowProfile, model)
             val ctxClass = airCl.loadClass("com.intellij.air.ui.AgentNewSessionContext")
             val context = if (ctxClass.isInstance(target)) {
                 target
@@ -1140,20 +1257,21 @@ object TabNavigator {
                     val launcherKt = airCl.loadClass("com.intellij.air.frontend.launch.AgentNewSessionLauncherKt")
                     val launcher = launcherKt.getMethod("agentNewSessionLauncher").invoke(null)
                     val msgStartClass = airCl.loadClass("com.intellij.air.frontend.launch.AgentNewSessionMessageStart")
-                    val msgStartCtor = msgStartClass.constructors.firstOrNull { it.parameterCount == 6 } ?: return@runCatching false
+                    // (message, contextItems, renderedContextEnvelope, notifiesRefusal, displayText, threadTitle,
+                    // sessionFolderId, requiresAirCli, singleFlightDiscriminator, defaults mask, marker)
+                    val msgStartCtor = msgStartClass.constructors.first { it.parameterCount == 11 }
+                    val useDefaults = 0b110001110
                     val msgStart = msgStartCtor.newInstance(
-                        initialPrompt,
-                        initialPrompt,
-                        trackTitle.ifBlank { null },
-                        sessionFolderId,
-                        false,
-                        null,
+                        initialPrompt, null, null, false, initialPrompt, trackTitle.ifBlank { null },
+                        sessionFolderId, false, null, useDefaults, null,
                     )
                     val startMethod = launcher.javaClass.methods.firstOrNull {
                         it.name == "startWithMessage" && it.parameterCount == 6
                     } ?: return@runCatching false
                     startMethod.invoke(launcher, workspaceId, projectDir, baseProfile, project, entryPoint, msgStart)
                     true
+                }.onFailure { err ->
+                    LOG.warn("AgentTracks: Air did not take the first message; opening an empty session instead", err)
                 }.getOrDefault(false)
             } else {
                 false
@@ -1170,6 +1288,30 @@ object TabNavigator {
             matchedLabel
         }.getOrNull()
     }
+
+    /** Copies an Air launch profile with another model, keeping its other values and Air's default effort. */
+    private fun withModel(airCl: ClassLoader, profile: Any, model: AgentModel): Any = runCatching {
+        val prefsCls = airCl.loadClass("com.intellij.air.shared.prompt.AgentPromptGenerationPreferences")
+        // (modelId, reasoningEffort, planReasoningEffort, modelDisplayName, defaults mask, marker)
+        val prefs = prefsCls.constructors.first { it.parameterCount == 6 && it.parameterTypes[4] == Int::class.javaPrimitiveType }
+            .newInstance(model.id, null, null, model.label, 0b0110, null)
+        val copy = profile.javaClass.methods.first { it.name.startsWith("copy") && it.name.endsWith("\$default") }
+        val types = copy.parameterTypes
+        val prefsAt = types.indexOf(prefsCls)
+        val fields = types.size - 3
+        val callArgs = types.mapIndexed { i, type ->
+            when {
+                i == 0 -> profile
+                i == prefsAt -> prefs
+                i == types.size - 2 -> ((1 shl fields) - 1) xor (1 shl (prefsAt - 1))
+                type == Boolean::class.javaPrimitiveType -> false
+                else -> null
+            }
+        }
+        copy.invoke(null, *callArgs.toTypedArray())
+    }.onFailure { err ->
+        LOG.warn("AgentTracks: could not select model '${model.id}'; using the default", err)
+    }.getOrNull() ?: profile
 
     private fun openAirAgentPicker(project: Project): Boolean {
         val action = ActionManager.getInstance().getAction("AgentThreads.MainToolbar.NewThread") ?: return false

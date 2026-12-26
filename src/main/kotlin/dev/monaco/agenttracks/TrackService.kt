@@ -58,6 +58,12 @@ class TrackService(private val project: Project) : Disposable {
         return direct
     }
 
+    /** Changes whenever a file of the tracks folder does. */
+    fun tracksStamp(): Any? = runCatching {
+        val dir = resolveTracksDir() ?: return null
+        Files.list(dir).use { files -> files.toList().associateWith { Files.getLastModifiedTime(it) } }
+    }.getOrNull()
+
     fun loadTracks(includeArchived: Boolean = false): List<AgentTrack> {
         val dir = resolveTracksDir() ?: return emptyList()
         val result = mutableListOf<AgentTrack>()

@@ -37,6 +37,22 @@ class TrackParserTest {
     }
 
     @Test
+    fun `clearing what waits for the user keeps the rest`() {
+        val file = TrackParser.createTrack(tmp, "Vulns", "claude", "Goal")
+        Files.writeString(
+            file,
+            Files.readString(file).replace("status: active", "status: waiting-user\nwaiting: \"Merge PR 9?\"\nnow: \"x\""),
+        )
+        assertEquals("Merge PR 9?", TrackParser.parse(file).waiting)
+        TrackParser.clearWaiting(file)
+        val after = TrackParser.parse(file)
+        assertEquals("", after.waiting)
+        assertEquals("active", after.status)
+        assertEquals("x", after.now)
+        assertEquals("Goal", after.goal)
+    }
+
+    @Test
     fun `updateSessionUrl preserves body and updated_at while setting url`() {
         val file = TrackParser.createTrack(tmp, "Tests", "copilot", "Own test infra")
         val before = TrackParser.parse(file)

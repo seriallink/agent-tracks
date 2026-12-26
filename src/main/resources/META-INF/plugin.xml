@@ -10,6 +10,8 @@
     <depends>com.intellij.modules.platform</depends>
 
     <extensions defaultExtensionNs="com.intellij">
+        <notificationGroup id="Agent Tracks" displayType="BALLOON"/>
+        <postStartupActivity implementation="dev.monaco.agenttracks.StartRequests"/>
         <toolWindow
             id="Agent Tracks"
             anchor="right"

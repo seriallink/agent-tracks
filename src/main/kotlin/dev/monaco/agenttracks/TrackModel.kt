@@ -52,6 +52,10 @@ data class AgentTrack(
     val goal: String,
     val file: Path,
     val archived: Boolean = false,
+    val now: String = "",
+    /** What the user has to decide or do before the track can go on; empty when nothing. */
+    val waiting: String = "",
+    val claims: List<String> = emptyList(),
 )
 
 object TrackParser {
@@ -91,6 +95,9 @@ object TrackParser {
         var owner = "none"
         var status = "idle"
         var updatedAt = Files.getLastModifiedTime(file).toInstant().toString()
+        var now = ""
+        var waiting = ""
+        var claims = emptyList<String>()
         var sessionAgent = ""
         var sessionTitle = ""
         var sessionId = ""
@@ -122,6 +129,9 @@ object TrackParser {
                                 "owner" -> owner = clean.lowercase()
                                 "status" -> status = clean.lowercase()
                                 "updated_at" -> updatedAt = clean
+                                "now" -> now = clean
+                                "waiting" -> waiting = clean
+                                "claims" -> claims = clean.split(",").map { it.trim() }.filter { it.isNotEmpty() }
                             }
                         }
                     }
@@ -169,6 +179,9 @@ object TrackParser {
             goal = goal,
             file = file,
             archived = archived,
+            now = now,
+            waiting = waiting,
+            claims = claims,
         )
     }
 
@@ -202,6 +215,14 @@ object TrackParser {
             appendLine("## Goal")
             appendLine()
             appendLine(goal.trim().ifEmpty { "Describe the goal for ${title.trim()}." })
+            appendLine()
+            appendLine("## Scope")
+            appendLine()
+            appendLine("Not agreed yet.")
+            appendLine()
+            appendLine("## Inbox")
+            appendLine()
+            appendLine("- None.")
             appendLine()
             appendLine("## Done and verified")
             appendLine()
@@ -244,6 +265,15 @@ object TrackParser {
 
         val updated = "---\n$fm\n---\n$body"
         Files.writeString(file, updated)
+        refreshInIde(file)
+    }
+
+    fun clearWaiting(file: Path) {
+        val raw = Files.readString(file).replace("\r\n", "\n")
+        val match = FRONTMATTER_RE.find(raw) ?: return
+        var fm = replaceOrAddKey(match.groupValues[1], "waiting", "\"\"")
+        fm = fm.replace(Regex("^status: waiting-user$", RegexOption.MULTILINE), "status: active")
+        Files.writeString(file, "---\n$fm\n---\n${match.groupValues[2]}")
         refreshInIde(file)
     }
 

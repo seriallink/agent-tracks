@@ -10,6 +10,7 @@ import com.intellij.openapi.actionSystem.DefaultActionGroup
 import com.intellij.openapi.actionSystem.ToggleAction
 import com.intellij.openapi.actionSystem.toolbarLayout.ToolbarLayoutStrategy
 import com.intellij.openapi.application.ApplicationManager
+import com.intellij.openapi.application.ModalityState
 import com.intellij.openapi.fileEditor.FileEditorManager
 import com.intellij.openapi.fileEditor.FileEditorManagerListener
 import com.intellij.openapi.project.DumbAware
@@ -53,26 +54,33 @@ import javax.swing.JTable
 import javax.swing.ListSelectionModel
 import javax.swing.Timer
 import javax.swing.event.DocumentEvent
+import javax.swing.DefaultComboBoxModel
 import javax.swing.table.AbstractTableModel
 import javax.swing.table.DefaultTableCellRenderer
 
 private enum class TrackColumn(val id: String, val title: String, val preferredWidth: Int, val hideable: Boolean = true) {
     TRACK("track", "Track", 100, hideable = false),
     OWNER("owner", "Owner", 105),
-    STATUS("status", "Status", 90),
+    STATUS("status", "Status", 115),
+    ACTION("action", "Action", 260),
+    NOW("now", "Now", 220),
+    CONFLICTS("conflicts", "Conflicts", 150),
     UPDATED("updated", "Updated", 110),
     WORKTREES("worktrees", "Worktrees", 65),
     GOAL("goal", "Goal", 200);
 
-    fun valueOf(t: AgentTrack, activity: TabActivity): String = when (this) {
+    fun valueOf(t: AgentTrack, activity: TabActivity, conflicts: List<String>): String = when (this) {
         TRACK -> t.title
         OWNER -> AgentInfo.labelFor(t.owner)
         STATUS -> if (t.archived) {
             "Archived"
+        } else if (t.waiting.isNotEmpty() && activity != TabActivity.WORKING) {
+            "▲ Pending"
         } else {
             when (activity) {
-                TabActivity.NEEDS_ACTION -> "▲ Waiting"
+                TabActivity.NEEDS_ACTION -> "▲ Pending"
                 TabActivity.WORKING -> "● Working"
+                TabActivity.BACKGROUND -> "◐ Background"
                 TabActivity.UNREAD -> "● Unread"
                 TabActivity.OPEN -> "● Idle"
                 TabActivity.CLOSED -> when (t.status.lowercase()) {
@@ -81,6 +89,13 @@ private enum class TrackColumn(val id: String, val title: String, val preferredW
                 }
             }
         }
+        ACTION -> when {
+            t.archived -> ""
+            activity == TabActivity.NEEDS_ACTION -> listOf("Approval in its tab", t.waiting).filter { it.isNotEmpty() }.joinToString("; ")
+            else -> t.waiting
+        }
+        NOW -> t.now
+        CONFLICTS -> if (conflicts.isEmpty()) "" else "⚠ " + conflicts.joinToString("; ")
         UPDATED -> t.updatedAt.take(16).replace("T", " ")
         WORKTREES -> t.worktrees.size.toString()
         GOAL -> t.goal
@@ -117,6 +132,11 @@ private class TracksTableModel(initialHidden: Set<String>) : AbstractTableModel(
     fun activityFor(t: AgentTrack): TabActivity =
         trackActivities["${t.track}|${t.owner.lowercase()}"] ?: TabActivity.CLOSED
 
+    var trackConflicts: Map<String, List<String>> = emptyMap()
+
+    fun conflictsFor(t: AgentTrack): List<String> =
+        if (t.archived) emptyList() else trackConflicts[t.track].orEmpty()
+
     var rows: List<AgentTrack> = emptyList()
         set(value) {
             field = value
@@ -141,7 +161,7 @@ private class TracksTableModel(initialHidden: Set<String>) : AbstractTableModel(
 
     override fun getValueAt(rowIndex: Int, columnIndex: Int): Any {
         val t = rows[rowIndex]
-        return visibleColumns[columnIndex].valueOf(t, activityFor(t))
+        return visibleColumns[columnIndex].valueOf(t, activityFor(t), conflictsFor(t))
     }
 }
 
@@ -157,6 +177,8 @@ private class TracksPanel(private val project: Project) : JPanel(BorderLayout())
     private var unsubscribe: (() -> Unit)? = null
     private var toolbarComponentRef: JComponent? = null
     private val lastAutoRenameMs = mutableMapOf<String, Long>()
+    private var loadedStamp: Any? = null
+    private var changedFiles: Map<String, Set<String>> = emptyMap()
 
     private fun loadHiddenColumns(): Set<String> =
         PropertiesComponent.getInstance()
@@ -290,9 +312,15 @@ private class TracksPanel(private val project: Project) : JPanel(BorderLayout())
         })
 
         val pollTimer = Timer(2000) {
-            refreshOpenIndicators(onlyIfChanged = true)
+            // Other sessions write the track files, and the VFS may notice that only when the IDE regains focus.
+            if (service.tracksStamp() != loadedStamp) reload() else refreshOpenIndicators(onlyIfChanged = true)
         }.apply {
             isRepeats = true
+            start()
+        }
+
+        val conflictTimer = Timer(60_000) { readChangedFiles() }.apply {
+            initialDelay = 1_000
             start()
         }
 
@@ -301,6 +329,7 @@ private class TracksPanel(private val project: Project) : JPanel(BorderLayout())
         }
         unsubscribe = {
             pollTimer.stop()
+            conflictTimer.stop()
             trackUnsub()
             tabConn.disconnect()
         }
@@ -340,6 +369,22 @@ private class TracksPanel(private val project: Project) : JPanel(BorderLayout())
             }
             "${t.track}|${t.owner.lowercase()}" to openTab.activity
         }.toMap()
+
+    /** Reads the worktrees with git in the background, then updates the Conflicts column if it changed. */
+    private fun readChangedFiles() {
+        val tracks = allTracks
+        ApplicationManager.getApplication().executeOnPooledThread {
+            val files = TrackConflicts.readChangedFiles(tracks)
+            ApplicationManager.getApplication().invokeLater {
+                changedFiles = files
+                val next = TrackConflicts.find(allTracks, files)
+                if (next != model.trackConflicts) {
+                    model.trackConflicts = next
+                    applyFilter()
+                }
+            }
+        }
+    }
 
     private fun refreshOpenIndicators(onlyIfChanged: Boolean = false) {
         val next = computeActivities()
@@ -390,8 +435,10 @@ private class TracksPanel(private val project: Project) : JPanel(BorderLayout())
 
     private fun reload() {
         val dir = service.resolveTracksDir()
+        loadedStamp = service.tracksStamp()
         allTracks = service.loadTracks(includeArchived = showArchived)
         model.trackActivities = computeActivities()
+        model.trackConflicts = TrackConflicts.find(allTracks, changedFiles)
         applyFilter()
         val pathText = dir?.toString()?.replace("\\", "/") ?: "(no project path)"
         statusLabel.text = "${model.rows.size}/${allTracks.size} track(s) in $pathText"
@@ -399,6 +446,7 @@ private class TracksPanel(private val project: Project) : JPanel(BorderLayout())
 
     private fun applyFilter() {
         val q = searchField.text.trim().lowercase()
+        val selected = selectedTrack()?.file
         model.rows = if (q.isEmpty()) {
             allTracks
         } else {
@@ -406,9 +454,10 @@ private class TracksPanel(private val project: Project) : JPanel(BorderLayout())
                 val act = model.activityFor(t)
                 val stateTag = when {
                     t.archived -> "archived"
-                    act == TabActivity.NEEDS_ACTION -> "open action waiting needs-input"
+                    act == TabActivity.NEEDS_ACTION -> "open action waiting needs-input pending"
                     act == TabActivity.UNREAD -> "open unread"
                     act == TabActivity.WORKING -> "open working processing"
+                    act == TabActivity.BACKGROUND -> "open background working"
                     act == TabActivity.OPEN -> "open"
                     else -> "closed"
                 }
@@ -420,10 +469,20 @@ private class TracksPanel(private val project: Project) : JPanel(BorderLayout())
                     t.status,
                     stateTag,
                     t.goal,
+                    t.now,
+                    if (t.waiting.isEmpty()) "" else "waiting pending ${t.waiting}",
+                    t.claims.joinToString(" "),
+                    if (model.conflictsFor(t).isEmpty()) "" else "conflict",
                     t.worktrees.joinToString(" ") { "${it.branch} ${it.path} ${it.pr}" },
                 ).joinToString(" ").lowercase()
                 hay.contains(q)
             }
+        }
+        // New rows clear the selection, and they can arrive at any moment.
+        val row = model.rows.indexOfFirst { it.file == selected }
+        if (selected != null && row >= 0) {
+            val viewRow = table.convertRowIndexToView(row)
+            table.setRowSelectionInterval(viewRow, viewRow)
         }
     }
 
@@ -501,16 +560,20 @@ private class TracksPanel(private val project: Project) : JPanel(BorderLayout())
         })
         if (msg.contains("not linked yet")) {
             val ownerLabel = AgentInfo.labelFor(track.owner)
-            val answer = Messages.showYesNoDialog(
+            val dialog = ContinueTrackDialog(
                 project,
-                "No existing $ownerLabel session found for '${track.title}'.\nStart a new $ownerLabel session now?",
                 "Start New Session",
-                "Start Session",
-                "Cancel",
-                Messages.getQuestionIcon(),
+                "No existing $ownerLabel session found for '${track.title}'. Start a new one?",
+                track.owner,
+                canChooseAgent = false,
             )
-            if (answer == Messages.YES) {
-                statusLabel.text = TabNavigator.focusOrOpenForTrack(project, track, runHandoffIfNew = true)
+            if (dialog.showAndGet()) {
+                statusLabel.text = TabNavigator.focusOrOpenForTrack(
+                    project,
+                    track,
+                    runHandoffIfNew = true,
+                    model = dialog.agent.model,
+                )
                 refreshOpenIndicators()
                 return
             }
@@ -520,19 +583,17 @@ private class TracksPanel(private val project: Project) : JPanel(BorderLayout())
     }
 
     private fun switchOwner(track: AgentTrack) {
-        val options = AgentInfo.KNOWN.map { it.label }.toTypedArray()
-        val currentIdx = AgentInfo.KNOWN.indexOfFirst { it.id.equals(track.owner, ignoreCase = true) }.coerceAtLeast(0)
-        val chosen = Messages.showEditableChooseDialog(
-            "Select the next owner for '${track.title}' (copies /handoff take ${track.track} to clipboard):",
+        val dialog = ContinueTrackDialog(
+            project,
             "Switch Agent",
-            Messages.getQuestionIcon(),
-            options,
-            options[currentIdx],
-            null,
-        ) ?: return
+            "Who continues '${track.title}'?",
+            track.owner,
+            canChooseAgent = true,
+            hasOpenSession = { TabNavigator.findOpenTab(project, track, it) != null },
+        )
+        if (!dialog.showAndGet()) return
 
-        val agentId = AgentInfo.KNOWN.firstOrNull { it.label.equals(chosen, ignoreCase = true) }?.id
-            ?: chosen.trim().lowercase()
+        val agentId = dialog.agent.owner
         val contextFile = SessionContextExtractor.exportContextForSwitch(project.basePath, track, track.owner, agentId)
         val targetOpenTab = TabNavigator.findOpenTab(project, track, agentId)
         TrackParser.updateOwner(
@@ -547,7 +608,13 @@ private class TracksPanel(private val project: Project) : JPanel(BorderLayout())
         val updated = model.rows.firstOrNull { it.track == track.track }
         val navMsg = if (updated != null && agentId != "none") {
             TabNavigator.closeOtherAgentTabsForTrack(project, updated)
-            TabNavigator.focusOrOpenForTrack(project, updated, runHandoffIfNew = true, contextFile = contextFile)
+            TabNavigator.focusOrOpenForTrack(
+                project,
+                updated,
+                runHandoffIfNew = true,
+                contextFile = contextFile,
+                model = dialog.agent.model,
+            )
         } else {
             "Owner set to ${AgentInfo.labelFor(agentId)}."
         }
@@ -567,7 +634,8 @@ private class TracksPanel(private val project: Project) : JPanel(BorderLayout())
                 project,
                 track,
                 runHandoffIfNew = true,
-                sendHandoffPrompt = false,
+                verb = "new",
+                model = dialog.selectedModel,
             )
             refreshOpenIndicators()
         } else {
@@ -583,6 +651,12 @@ private class TracksPanel(private val project: Project) : JPanel(BorderLayout())
             add(iconAction("Switch Agent...", "", AllIcons.Actions.SwapPanels) {
                 switchOwner(track)
             })
+            if (track.waiting.isNotEmpty()) {
+                add(iconAction("Clear Pending", "", AllIcons.Actions.Checked) {
+                    TrackParser.clearWaiting(track.file)
+                    reload()
+                })
+            }
             val linkIcon = IconLoader.getIcon("/icons/linkTab.svg", TracksPanel::class.java)
             add(iconAction("Link to Active Editor Tab", "", linkIcon) {
                 linkToActiveTab(track)
@@ -662,7 +736,15 @@ private class TracksPanel(private val project: Project) : JPanel(BorderLayout())
         if (newTitle.isNullOrBlank() || newTitle == track.title) return
         val target = TrackParser.renameTrack(track.file, newTitle)
         reload()
-        statusLabel.text = "Renamed track to '$newTitle' (${target.fileName})."
+        val renamed = runCatching { TrackParser.parse(target) }.getOrNull()
+        val session = when {
+            renamed == null || renamed.owner == "none" -> ""
+            TabNavigator.renameOpenSession(project, renamed, onTimeout = {
+                statusLabel.text = "The tab of '$newTitle' is busy or did not load: run '/rename $newTitle' there."
+            }) -> " Renaming its session too."
+            else -> " Its session keeps the old name: no open tab."
+        }
+        statusLabel.text = "Renamed track to '$newTitle' (${target.fileName}).$session"
     }
 
     private fun archiveTrack(track: AgentTrack) {
@@ -720,18 +802,27 @@ private class TrackCellRenderer(
         icon = if (col == TrackColumn.OWNER) AgentIcons.forAgent(track.owner, project) else null
         iconTextGap = JBUI.scale(6)
         border = JBUI.Borders.empty(0, 8)
+        toolTipText = if (col in setOf(TrackColumn.ACTION, TrackColumn.NOW, TrackColumn.CONFLICTS, TrackColumn.GOAL)) {
+            value?.toString()?.ifBlank { null }
+        } else {
+            null
+        }
 
+        val needsYou = !track.archived && activity != TabActivity.WORKING &&
+            (activity == TabActivity.NEEDS_ACTION || track.waiting.isNotEmpty())
         if (!isSelected) {
             foreground = when {
                 track.archived -> closedColor
-                activity == TabActivity.NEEDS_ACTION && (col == TrackColumn.TRACK || col == TrackColumn.STATUS) -> actionColor
+                col == TrackColumn.ACTION -> actionColor
+                col == TrackColumn.CONFLICTS -> actionColor
+                needsYou && (col == TrackColumn.TRACK || col == TrackColumn.STATUS) -> actionColor
                 activity == TabActivity.UNREAD && col == TrackColumn.STATUS -> unreadColor
-                activity == TabActivity.WORKING && col == TrackColumn.STATUS -> workingColor
+                activity in setOf(TabActivity.WORKING, TabActivity.BACKGROUND) && col == TrackColumn.STATUS -> workingColor
                 activity == TabActivity.CLOSED && (col == TrackColumn.OWNER || col == TrackColumn.STATUS) -> closedColor
                 else -> table.foreground
             }
         }
-        font = if (!track.archived && activity == TabActivity.NEEDS_ACTION && (col == TrackColumn.TRACK || col == TrackColumn.STATUS)) {
+        font = if (needsYou && (col == TrackColumn.TRACK || col == TrackColumn.STATUS)) {
             table.font.deriveFont(Font.BOLD)
         } else {
             table.font
@@ -740,14 +831,83 @@ private class TrackCellRenderer(
     }
 }
 
+/** The agent and the model of the session about to start; the models follow the chosen agent. */
+private class AgentFields(initialOwner: String, private val hasOpenSession: (String) -> Boolean = { false }) {
+    private val defaultModel = AgentModel("", "Default")
+    val ownerBox = ComboBox(AgentInfo.KNOWN.map { it.label }.toTypedArray())
+    val modelBox = ComboBox<AgentModel>()
+
+    val owner: String get() = AgentInfo.KNOWN.getOrNull(ownerBox.selectedIndex)?.id ?: "none"
+
+    /** Null for the agent's own default. */
+    val model: AgentModel? get() = (modelBox.selectedItem as? AgentModel)?.takeIf { it.id.isNotEmpty() }
+
+    init {
+        ownerBox.selectedIndex = AgentInfo.KNOWN.indexOfFirst { it.id.equals(initialOwner, ignoreCase = true) }.coerceAtLeast(0)
+        ownerBox.addActionListener { loadModels() }
+        loadModels()
+    }
+
+    private fun loadModels() {
+        val agent = owner
+        val hasSession = agent != "none" && hasOpenSession(agent)
+        modelBox.model = DefaultComboBoxModel(arrayOf(defaultModel))
+        modelBox.isEnabled = agent != "none" && !hasSession
+        modelBox.toolTipText = when {
+            agent == "none" -> null
+            hasSession -> "This track already has an open session of this agent, which keeps its model"
+            else -> "Loading models..."
+        }
+        if (!modelBox.isEnabled) return
+        ApplicationManager.getApplication().executeOnPooledThread {
+            val models = AgentModels.load(agent)
+            // The dialog is modal, so the default modality would run this only after it closes.
+            ApplicationManager.getApplication().invokeLater({
+                if (agent != owner) return@invokeLater
+                val chosen = modelBox.selectedItem
+                modelBox.model = DefaultComboBoxModel((listOf(defaultModel) + models).toTypedArray())
+                modelBox.selectedItem = chosen
+                modelBox.toolTipText = if (models.isEmpty()) "Could not list the models of this agent" else null
+            }, ModalityState.any())
+        }
+    }
+}
+
+/** Asks for the agent, unless [canChooseAgent] is false, and the model to continue a track with. */
+private class ContinueTrackDialog(
+    project: Project,
+    dialogTitle: String,
+    private val message: String,
+    owner: String,
+    canChooseAgent: Boolean,
+    hasOpenSession: (String) -> Boolean = { false },
+) : DialogWrapper(project) {
+    val agent = AgentFields(owner, hasOpenSession)
+
+    init {
+        title = dialogTitle
+        agent.ownerBox.isEnabled = canChooseAgent
+        init()
+    }
+
+    override fun createCenterPanel(): JComponent = FormBuilder.createFormBuilder()
+        .addComponent(JBLabel(message))
+        .addLabeledComponent("Agent:", agent.ownerBox)
+        .addLabeledComponent("Model:", agent.modelBox)
+        .panel
+
+    override fun getPreferredFocusedComponent(): JComponent =
+        if (agent.ownerBox.isEnabled) agent.ownerBox else agent.modelBox
+}
+
 private class NewTrackDialog(project: Project) : DialogWrapper(project) {
     private val titleField = JBTextField()
-    private val ownerBox = ComboBox(AgentInfo.KNOWN.map { it.label }.toTypedArray())
+    private val agent = AgentFields("claude")
     private val goalField = JBTextField()
 
+    val selectedModel: AgentModel? get() = agent.model
     val trackTitle: String get() = titleField.text.trim()
-    val selectedOwner: String
-        get() = AgentInfo.KNOWN.getOrNull(ownerBox.selectedIndex)?.id ?: "none"
+    val selectedOwner: String get() = agent.owner
     val goal: String get() = goalField.text.trim()
 
     init {
@@ -757,9 +917,10 @@ private class NewTrackDialog(project: Project) : DialogWrapper(project) {
 
     override fun createCenterPanel(): JComponent = FormBuilder.createFormBuilder()
         .addLabeledComponent("Title (e.g. Features):", titleField)
-        .addLabeledComponent("Initial owner:", ownerBox)
-        .addLabeledComponent("Goal:", goalField)
-        .panel.apply { preferredSize = Dimension(380, 120) }
+        .addLabeledComponent("Initial owner:", agent.ownerBox)
+        .addLabeledComponent("Model:", agent.modelBox)
+        .addLabeledComponent("Goal (or let the agent ask):", goalField)
+        .panel.apply { preferredSize = Dimension(440, 155) }
 
     override fun getPreferredFocusedComponent(): JComponent = titleField
 }

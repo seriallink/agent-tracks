@@ -6,7 +6,7 @@ plugins {
 }
 
 group = "dev.monaco"
-version = "0.15.12"
+version = "0.20.0"
 
 repositories {
     mavenCentral()
@@ -56,7 +56,7 @@ intellijPlatform {
 
             <h3>Indicators (live Status column)</h3>
             <ul>
-              <li><b>▲ Waiting</b> (orange, bold): the session is waiting for your input or approval.</li>
+              <li><b>▲ Pending</b> (orange, bold): the track waits for your decision, or its session for an approval; see the Action column.</li>
               <li><b>● Working</b> (green): the agent is currently running.</li>
               <li><b>● Unread</b> (blue): the agent finished in the background and has an unread reply.</li>
               <li><b>● Idle</b>: the active owner's tab is open and ready.</li>

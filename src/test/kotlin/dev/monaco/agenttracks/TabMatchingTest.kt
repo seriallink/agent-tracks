@@ -9,6 +9,18 @@ import org.junit.jupiter.api.Test
 class TabMatchingTest {
 
     @Test
+    fun `a claude session is titled before anything else is sent`() {
+        assertEquals(
+            listOf("/rename My track", "/model claude-x", "/handoff new my-track"),
+            TabNavigator.firstMessages("My  track", "claude-x", "/handoff new my-track").map { it.first },
+        )
+        assertEquals(
+            listOf("/rename Docs", "/handoff take docs"),
+            TabNavigator.firstMessages("Docs", null, "/handoff take docs").map { it.first },
+        )
+    }
+
+    @Test
     fun `detectAgentFromMeta identifies all four agents accurately`() {
         assertEquals(
             "claude",
