@@ -17,7 +17,7 @@ track, its current owner, live activity, and linked git worktrees.
 - **Automatic track discovery:** resolves `.agents/tracks/` in the open project
   root or its parent directory (for multi-repo workspaces) and reloads on disk
   changes.
-- **Live `Status` column:** shows `Pending` (orange, bold), `Blocked` (red), `Working` (green),
+- **Live `Status` column:** shows `Pending` (orange), `Blocked` (red), `Working` (green),
   `Background` (green, commands or subagents still running after the turn),
   `Unread` (blue), `Idle`, and `Closed` by reading live tab state from Claude
   Code and JetBrains Air.

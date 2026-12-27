@@ -39,7 +39,6 @@ import java.awt.BorderLayout
 import java.awt.Color
 import java.awt.Component
 import java.awt.Dimension
-import java.awt.Font
 import java.awt.event.MouseAdapter
 import java.awt.event.MouseEvent
 import java.nio.file.Files
@@ -72,25 +71,7 @@ private enum class TrackColumn(val id: String, val title: String, val preferredW
     fun valueOf(t: AgentTrack, activity: TabActivity, conflicts: List<String>): String = when (this) {
         TRACK -> t.title
         OWNER -> AgentInfo.labelFor(t.owner)
-        STATUS -> if (t.archived) {
-            "Archived"
-        } else if (t.waiting.isNotEmpty() && activity != TabActivity.WORKING) {
-            "▲ Pending"
-        } else if (t.blocked.isNotEmpty() && activity != TabActivity.WORKING && activity != TabActivity.NEEDS_ACTION) {
-            "⊘ Blocked"
-        } else {
-            when (activity) {
-                TabActivity.NEEDS_ACTION -> "▲ Pending"
-                TabActivity.WORKING -> "● Working"
-                TabActivity.BACKGROUND -> "◐ Background"
-                TabActivity.UNREAD -> "● Unread"
-                TabActivity.OPEN -> "● Idle"
-                TabActivity.CLOSED -> when (t.status.lowercase()) {
-                    "blocked" -> "○ Blocked"
-                    else -> "○ Closed"
-                }
-            }
-        }
+        STATUS -> TrackStatus.of(t, activity).label
         REASON -> if (t.archived) "" else t.reason(needsApproval = activity == TabActivity.NEEDS_ACTION)
         NOW -> t.now
         CONFLICTS -> if (conflicts.isEmpty()) "" else "⚠ " + conflicts.joinToString("; ")
@@ -195,7 +176,6 @@ private class TracksPanel(private val project: Project) : JPanel(BorderLayout())
         border = JBUI.Borders.empty(2)
 
         val actionGroup = DefaultActionGroup().apply {
-            add(iconAction("Refresh", "Reload tracks from disk", AllIcons.Actions.Refresh) { reload() })
             add(iconAction("New Track", "Create a new track file in .agents/tracks/", AllIcons.General.Add) { createNewTrack() })
             add(iconAction("Import Tabs", "Import the active agent tab or all open agent tabs as track files", AllIcons.Actions.Download) {
                 showImportPopup(toolbarComponentRef ?: this@TracksPanel, 0, (toolbarComponentRef?.height ?: 24))
@@ -207,7 +187,7 @@ private class TracksPanel(private val project: Project) : JPanel(BorderLayout())
             add(iconAction("Switch Agent", "Assign another agent as owner, copy /track take and focus/open its tab", AllIcons.Actions.SwapPanels) {
                 selectedTrack()?.let { switchOwner(it) }
             })
-            add(iconAction("Reload Session", "Have the selected track's open session read its track and the rules again", AllIcons.Actions.ForceRefresh) {
+            add(iconAction("Reload Session", "Have the selected track's open session read its track and the rules again", AllIcons.Actions.Refresh) {
                 selectedTrack()?.let { statusLabel.text = TabNavigator.reloadSession(project, it) }
             })
             val linkIcon = IconLoader.getIcon("/icons/linkTab.svg", TracksPanel::class.java)
@@ -653,7 +633,7 @@ private class TracksPanel(private val project: Project) : JPanel(BorderLayout())
             add(iconAction("Switch Agent...", "", AllIcons.Actions.SwapPanels) {
                 switchOwner(track)
             })
-            add(iconAction("Reload Session", "", AllIcons.Actions.ForceRefresh) {
+            add(iconAction("Reload Session", "", AllIcons.Actions.Refresh) {
                 statusLabel.text = TabNavigator.reloadSession(project, track)
             })
             if (track.waiting.isNotEmpty()) {
@@ -791,12 +771,6 @@ private class TrackCellRenderer(
     private val project: Project,
     private val model: TracksTableModel,
 ) : DefaultTableCellRenderer() {
-    private val actionColor = JBColor(Color(0xC66900), Color(0xFFAB40))
-    private val unreadColor = JBColor(Color(0x1976D2), Color(0x64B5F6))
-    private val workingColor = JBColor(Color(0x2E7D32), Color(0x81C784))
-    private val closedColor = JBColor.GRAY
-    private val blockedColor = JBColor(Color(0xC62828), Color(0xEF5350))
-
     override fun getTableCellRendererComponent(
         table: JTable,
         value: Any?,
@@ -811,34 +785,30 @@ private class TrackCellRenderer(
         val col = model.visibleColumns.getOrNull(column) ?: return c
         val activity = model.activityFor(track)
 
-        icon = if (col == TrackColumn.OWNER) AgentIcons.forAgent(track.owner, project) else null
+        val status = TrackStatus.of(track, activity)
+        icon = when (col) {
+            TrackColumn.OWNER -> AgentIcons.forAgent(track.owner, project)
+            TrackColumn.STATUS -> status.icon
+            else -> null
+        }
         iconTextGap = JBUI.scale(6)
         border = JBUI.Borders.empty(0, 8)
-        toolTipText = if (col in setOf(TrackColumn.REASON, TrackColumn.NOW, TrackColumn.CONFLICTS, TrackColumn.GOAL)) {
-            value?.toString()?.ifBlank { null }
-        } else {
-            null
-        }
+        toolTipText = when (col) {
+            // The Reason column is often hidden to keep the panel narrow.
+            TrackColumn.STATUS -> track.reason(needsApproval = activity == TabActivity.NEEDS_ACTION)
+            TrackColumn.REASON, TrackColumn.NOW, TrackColumn.CONFLICTS, TrackColumn.GOAL -> value?.toString().orEmpty()
+            else -> ""
+        }.ifBlank { null }
 
-        val needsYou = !track.archived && activity != TabActivity.WORKING &&
-            (activity == TabActivity.NEEDS_ACTION || track.waiting.isNotEmpty())
         if (!isSelected) {
             foreground = when {
-                track.archived -> closedColor
-                col == TrackColumn.REASON -> if (needsYou || track.waiting.isNotEmpty()) actionColor else blockedColor
-                col == TrackColumn.CONFLICTS -> actionColor
-                needsYou && (col == TrackColumn.TRACK || col == TrackColumn.STATUS) -> actionColor
-                track.blocked.isNotEmpty() && activity != TabActivity.WORKING && col == TrackColumn.STATUS -> blockedColor
-                activity == TabActivity.UNREAD && col == TrackColumn.STATUS -> unreadColor
-                activity in setOf(TabActivity.WORKING, TabActivity.BACKGROUND) && col == TrackColumn.STATUS -> workingColor
-                activity == TabActivity.CLOSED && (col == TrackColumn.OWNER || col == TrackColumn.STATUS) -> closedColor
+                track.archived -> JBColor.GRAY
+                col == TrackColumn.STATUS -> status.color ?: table.foreground
+                col == TrackColumn.REASON -> (if (track.waiting.isEmpty() && activity != TabActivity.NEEDS_ACTION) TrackStatus.BLOCKED else TrackStatus.PENDING).color
+                col == TrackColumn.CONFLICTS -> TrackStatus.PENDING.color
+                activity == TabActivity.CLOSED && col == TrackColumn.OWNER -> JBColor.GRAY
                 else -> table.foreground
             }
-        }
-        font = if (needsYou && (col == TrackColumn.TRACK || col == TrackColumn.STATUS)) {
-            table.font.deriveFont(Font.BOLD)
-        } else {
-            table.font
         }
         return c
     }

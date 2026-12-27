@@ -508,6 +508,7 @@ function trackFiles(tracksDir) {
 
 // Two agents may claim at the same moment; mkdir is atomic, so only one checks and writes at a time.
 function withLock(tracksDir, fn) {
+  if (!fs.existsSync(tracksDir)) fail(`no tracks here: ${tracksDir} does not exist; run this from the project`);
   const lock = path.join(tracksDir, ".lock");
   const deadline = Date.now() + 5000;
   for (;;) {

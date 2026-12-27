@@ -77,6 +77,8 @@ node "$S" block fixes 'Front: "publish" X' --on other#7 >/dev/null; node "$S" ch
 ok "repeating a block keeps its date, and check reports a long one" "grep -q '^blocked_since: 2020' $T/fixes.md && grep -q '^blocked .*other#7' $W/out"
 node "$S" wait fixes 'Decide' >/dev/null; a=$(grep '^status' $T/fixes.md); node "$S" wait fixes "" >/dev/null; b=$(grep '^status' $T/fixes.md); node "$S" block fixes "" >/dev/null; c=$(grep '^status' $T/fixes.md)
 ok "pending wins over blocked, and each ends on its own" "[ \"$a|$b|$c\" = 'status: waiting-user|status: blocked|status: active' ]"
+mkdir -p "$W/other/none" && (cd "$W/other/none" && git init -q . && node "$S" now fixes x 2>"$W/err"); r=$?
+ok "outside a project with tracks the script says so" "[ $r = 1 ] && grep -q 'no tracks here' $W/err"
 old="$(dirname "$S")/../handoff/sessions.mjs"
 if [ -e "$old" ]; then
   node "$old" now fixes "old path" >/dev/null

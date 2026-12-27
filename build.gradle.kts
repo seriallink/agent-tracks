@@ -6,7 +6,7 @@ plugins {
 }
 
 group = "dev.monaco"
-version = "0.23.0"
+version = "0.23.1"
 
 repositories {
     mavenCentral()
@@ -56,19 +56,19 @@ intellijPlatform {
 
             <h3>Indicators (live Status column)</h3>
             <ul>
-              <li><b>▲ Pending</b> (orange, bold): the track waits for your decision, or its session for an approval; see the Reason column.</li>
-              <li><b>⊘ Blocked</b> (red): someone else, or other work, holds the track up; see the Reason column.</li>
-              <li><b>● Working</b> (green): the agent is currently running.</li>
-              <li><b>● Unread</b> (blue): the agent finished in the background and has an unread reply.</li>
-              <li><b>● Idle</b>: the active owner's tab is open and ready.</li>
-              <li><b>○ Closed</b> (gray): the tab is closed; double-click to reopen or start a session with <code>/track take &lt;track&gt;</code>.</li>
+              <li><b>Pending</b> (orange): the track waits for your decision, or its session for an approval; see the Reason column.</li>
+              <li><b>Blocked</b> (red): someone else, or other work, holds the track up; see the Reason column.</li>
+              <li><b>Working</b> (green): the agent is currently running.</li>
+              <li><b>Unread</b> (blue): the agent finished in the background and has an unread reply.</li>
+              <li><b>Idle</b>: the active owner's tab is open and ready.</li>
+              <li><b>Closed</b> (gray): the tab is closed; double-click to reopen or start a session with <code>/track take &lt;track&gt;</code>.</li>
               <li><b>Archived</b> (gray): track moved to <code>.agents/tracks/archive/</code>.</li>
               <li><b>Worktrees</b>: number of git worktrees listed in the track's frontmatter.</li>
             </ul>
 
             <h3>Toolbar actions</h3>
             <ul>
-              <li><b>Refresh</b>: reload tracks and open-tab indicators.</li>
+              <li><b>Reload Session</b>: have the open session read its track and the rules again.</li>
               <li><b>New Track (+)</b>: create a new <code>.agents/tracks/&lt;slug&gt;.md</code> file.</li>
               <li><b>Import Open Tabs</b>: create missing track files from currently open Claude Code and Air tabs.</li>
               <li><b>Open Agent Tab</b> (or <b>double-click</b>): focus the owner's tab, reopen it if closed, or open a new session with <code>/track take &lt;track&gt;</code> copied.</li>
