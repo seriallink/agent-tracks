@@ -113,7 +113,7 @@ internal class StartRequests : ProjectActivity {
 
     private fun send(project: Project, track: AgentTrack, request: StartRequest) {
         request.mark(StartRequest.SENT)
-        val command = "/handoff start ${track.track}"
+        val command = "/track start ${track.track}"
         LOG.info("AgentTracks: '${request.from}' starts '${track.track}'")
         if (track.owner == "claude") {
             TabNavigator.sendToClaudeTrack(project, track, command)

@@ -62,7 +62,7 @@ private enum class TrackColumn(val id: String, val title: String, val preferredW
     TRACK("track", "Track", 100, hideable = false),
     OWNER("owner", "Owner", 105),
     STATUS("status", "Status", 115),
-    ACTION("action", "Action", 260),
+    REASON("reason", "Reason", 260),
     NOW("now", "Now", 220),
     CONFLICTS("conflicts", "Conflicts", 150),
     UPDATED("updated", "Updated", 110),
@@ -76,6 +76,8 @@ private enum class TrackColumn(val id: String, val title: String, val preferredW
             "Archived"
         } else if (t.waiting.isNotEmpty() && activity != TabActivity.WORKING) {
             "▲ Pending"
+        } else if (t.blocked.isNotEmpty() && activity != TabActivity.WORKING && activity != TabActivity.NEEDS_ACTION) {
+            "⊘ Blocked"
         } else {
             when (activity) {
                 TabActivity.NEEDS_ACTION -> "▲ Pending"
@@ -89,11 +91,7 @@ private enum class TrackColumn(val id: String, val title: String, val preferredW
                 }
             }
         }
-        ACTION -> when {
-            t.archived -> ""
-            activity == TabActivity.NEEDS_ACTION -> listOf("Approval in its tab", t.waiting).filter { it.isNotEmpty() }.joinToString("; ")
-            else -> t.waiting
-        }
+        REASON -> if (t.archived) "" else t.reason(needsApproval = activity == TabActivity.NEEDS_ACTION)
         NOW -> t.now
         CONFLICTS -> if (conflicts.isEmpty()) "" else "⚠ " + conflicts.joinToString("; ")
         UPDATED -> t.updatedAt.take(16).replace("T", " ")
@@ -206,7 +204,7 @@ private class TracksPanel(private val project: Project) : JPanel(BorderLayout())
             add(iconAction("Open Agent Tab", "Focus or open the current owner's tab for the selected track", AllIcons.Actions.MenuOpen) {
                 selectedTrack()?.let { focusTrack(it) }
             })
-            add(iconAction("Switch Agent", "Assign another agent as owner, copy /handoff take and focus/open its tab", AllIcons.Actions.SwapPanels) {
+            add(iconAction("Switch Agent", "Assign another agent as owner, copy /track take and focus/open its tab", AllIcons.Actions.SwapPanels) {
                 selectedTrack()?.let { switchOwner(it) }
             })
             val linkIcon = IconLoader.getIcon("/icons/linkTab.svg", TracksPanel::class.java)
@@ -470,6 +468,7 @@ private class TracksPanel(private val project: Project) : JPanel(BorderLayout())
                     stateTag,
                     t.goal,
                     t.now,
+                    if (t.blocked.isEmpty()) "" else "blocked ${t.blocked} ${t.blockedOn}",
                     if (t.waiting.isEmpty()) "" else "waiting pending ${t.waiting}",
                     t.claims.joinToString(" "),
                     if (model.conflictsFor(t).isEmpty()) "" else "conflict",
@@ -602,7 +601,7 @@ private class TracksPanel(private val project: Project) : JPanel(BorderLayout())
             sessionUrl = targetOpenTab?.url ?: "",
             airId = targetOpenTab?.localSessionId ?: "",
         )
-        val cmd = "/handoff take ${track.track}"
+        val cmd = "/track take ${track.track}"
         TabNavigator.copyToClipboard(cmd)
         reload()
         val updated = model.rows.firstOrNull { it.track == track.track }
@@ -657,6 +656,12 @@ private class TracksPanel(private val project: Project) : JPanel(BorderLayout())
                     reload()
                 })
             }
+            if (track.blocked.isNotEmpty()) {
+                add(iconAction("Clear Blocked", "", AllIcons.Actions.Checked) {
+                    TrackParser.clearBlocked(track.file)
+                    reload()
+                })
+            }
             val linkIcon = IconLoader.getIcon("/icons/linkTab.svg", TracksPanel::class.java)
             add(iconAction("Link to Active Editor Tab", "", linkIcon) {
                 linkToActiveTab(track)
@@ -666,13 +671,13 @@ private class TracksPanel(private val project: Project) : JPanel(BorderLayout())
                 statusLabel.text = "Closed $n inactive agent tab(s) for '${track.title}'."
             })
             addSeparator()
-            add(iconAction("Copy '/handoff save ${track.track}'", "", AllIcons.Actions.Copy) {
-                TabNavigator.copyToClipboard("/handoff save ${track.track}")
-                statusLabel.text = "Copied '/handoff save ${track.track}'"
+            add(iconAction("Copy '/track save ${track.track}'", "", AllIcons.Actions.Copy) {
+                TabNavigator.copyToClipboard("/track save ${track.track}")
+                statusLabel.text = "Copied '/track save ${track.track}'"
             })
-            add(iconAction("Copy '/handoff take ${track.track}'", "", AllIcons.Actions.Copy) {
-                TabNavigator.copyToClipboard("/handoff take ${track.track}")
-                statusLabel.text = "Copied '/handoff take ${track.track}'"
+            add(iconAction("Copy '/track take ${track.track}'", "", AllIcons.Actions.Copy) {
+                TabNavigator.copyToClipboard("/track take ${track.track}")
+                statusLabel.text = "Copied '/track take ${track.track}'"
             })
             addSeparator()
             add(iconAction("Open Track File (.md)", "", AllIcons.FileTypes.Text) {
@@ -784,6 +789,7 @@ private class TrackCellRenderer(
     private val unreadColor = JBColor(Color(0x1976D2), Color(0x64B5F6))
     private val workingColor = JBColor(Color(0x2E7D32), Color(0x81C784))
     private val closedColor = JBColor.GRAY
+    private val blockedColor = JBColor(Color(0xC62828), Color(0xEF5350))
 
     override fun getTableCellRendererComponent(
         table: JTable,
@@ -802,7 +808,7 @@ private class TrackCellRenderer(
         icon = if (col == TrackColumn.OWNER) AgentIcons.forAgent(track.owner, project) else null
         iconTextGap = JBUI.scale(6)
         border = JBUI.Borders.empty(0, 8)
-        toolTipText = if (col in setOf(TrackColumn.ACTION, TrackColumn.NOW, TrackColumn.CONFLICTS, TrackColumn.GOAL)) {
+        toolTipText = if (col in setOf(TrackColumn.REASON, TrackColumn.NOW, TrackColumn.CONFLICTS, TrackColumn.GOAL)) {
             value?.toString()?.ifBlank { null }
         } else {
             null
@@ -813,9 +819,10 @@ private class TrackCellRenderer(
         if (!isSelected) {
             foreground = when {
                 track.archived -> closedColor
-                col == TrackColumn.ACTION -> actionColor
+                col == TrackColumn.REASON -> if (needsYou || track.waiting.isNotEmpty()) actionColor else blockedColor
                 col == TrackColumn.CONFLICTS -> actionColor
                 needsYou && (col == TrackColumn.TRACK || col == TrackColumn.STATUS) -> actionColor
+                track.blocked.isNotEmpty() && activity != TabActivity.WORKING && col == TrackColumn.STATUS -> blockedColor
                 activity == TabActivity.UNREAD && col == TrackColumn.STATUS -> unreadColor
                 activity in setOf(TabActivity.WORKING, TabActivity.BACKGROUND) && col == TrackColumn.STATUS -> workingColor
                 activity == TabActivity.CLOSED && (col == TrackColumn.OWNER || col == TrackColumn.STATUS) -> closedColor

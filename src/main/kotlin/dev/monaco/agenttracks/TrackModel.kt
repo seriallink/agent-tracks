@@ -4,6 +4,7 @@ import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.vfs.LocalFileSystem
 import java.nio.file.Files
 import java.nio.file.Path
+import java.time.Duration
 import java.time.OffsetDateTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -55,8 +56,23 @@ data class AgentTrack(
     val now: String = "",
     /** What the user has to decide or do before the track can go on; empty when nothing. */
     val waiting: String = "",
+    /** Who or what else holds the whole track up, on which issue, and since when; empty when nothing does. */
+    val blocked: String = "",
+    val blockedOn: String = "",
+    val blockedSince: String = "",
     val claims: List<String> = emptyList(),
-)
+) {
+    /** Why the track does not go on: what the user has to do first, then what others hold up. */
+    fun reason(needsApproval: Boolean, now: OffsetDateTime = OffsetDateTime.now()): String {
+        val days = runCatching { Duration.between(OffsetDateTime.parse(blockedSince), now).toDays() }.getOrDefault(0)
+        val blocker = if (blocked.isEmpty()) {
+            ""
+        } else {
+            blocked + (if (blockedOn.isEmpty()) "" else " ($blockedOn)") + (if (days > 0) " · ${days}d" else "")
+        }
+        return listOf(if (needsApproval) "Approval in its tab" else "", waiting, blocker).filter { it.isNotEmpty() }.joinToString("; ")
+    }
+}
 
 object TrackParser {
     // Track files are written with java.nio, which the VFS only notices on its next refresh; the Tracks panel
@@ -97,6 +113,9 @@ object TrackParser {
         var updatedAt = Files.getLastModifiedTime(file).toInstant().toString()
         var now = ""
         var waiting = ""
+        var blocked = ""
+        var blockedOn = ""
+        var blockedSince = ""
         var claims = emptyList<String>()
         var sessionAgent = ""
         var sessionTitle = ""
@@ -131,6 +150,9 @@ object TrackParser {
                                 "updated_at" -> updatedAt = clean
                                 "now" -> now = clean
                                 "waiting" -> waiting = clean
+                                "blocked" -> blocked = clean
+                                "blocked_on" -> blockedOn = clean
+                                "blocked_since" -> blockedSince = clean
                                 "claims" -> claims = clean.split(",").map { it.trim() }.filter { it.isNotEmpty() }
                             }
                         }
@@ -181,6 +203,9 @@ object TrackParser {
             archived = archived,
             now = now,
             waiting = waiting,
+            blocked = blocked,
+            blockedOn = blockedOn,
+            blockedSince = blockedSince,
             claims = claims,
         )
     }
@@ -268,11 +293,21 @@ object TrackParser {
         refreshInIde(file)
     }
 
-    fun clearWaiting(file: Path) {
+    fun clearWaiting(file: Path) = clearReason(file, listOf("waiting"))
+
+    fun clearBlocked(file: Path) = clearReason(file, listOf("blocked", "blocked_on", "blocked_since"))
+
+    private fun clearReason(file: Path, keys: List<String>) {
+        val track = parse(file)
         val raw = Files.readString(file).replace("\r\n", "\n")
         val match = FRONTMATTER_RE.find(raw) ?: return
-        var fm = replaceOrAddKey(match.groupValues[1], "waiting", "\"\"")
-        fm = fm.replace(Regex("^status: waiting-user$", RegexOption.MULTILINE), "status: active")
+        var fm = keys.fold(match.groupValues[1]) { text, key -> replaceOrAddKey(text, key, "\"\"") }
+        val status = when {
+            track.waiting.isNotEmpty() && "waiting" !in keys -> "waiting-user"
+            track.blocked.isNotEmpty() && "blocked" !in keys -> "blocked"
+            else -> "active"
+        }
+        if (track.status == "waiting-user" || track.status == "blocked") fm = replaceOrAddKey(fm, "status", status)
         Files.writeString(file, "---\n$fm\n---\n${match.groupValues[2]}")
         refreshInIde(file)
     }

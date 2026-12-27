@@ -7,6 +7,7 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Files
 import java.nio.file.Path
+import java.time.OffsetDateTime
 
 class TrackParserTest {
 
@@ -50,6 +51,23 @@ class TrackParserTest {
         assertEquals("active", after.status)
         assertEquals("x", after.now)
         assertEquals("Goal", after.goal)
+    }
+
+    @Test
+    fun `a blocked track says who, on what and for how long`() {
+        val file = TrackParser.createTrack(tmp, "Sonia", "claude", "Goal")
+        val block = "blocked: \"Front: publish X\"\nblocked_on: \"ui#7\"\nblocked_since: 2026-12-20T10:00:00-03:00\nwaiting: \"Decide Y\""
+        Files.writeString(file, Files.readString(file).replace("status: active", "status: waiting-user\n$block"))
+        val now = OffsetDateTime.parse("2026-12-26T12:00:00-03:00")
+        assertEquals("Decide Y; Front: publish X (ui#7) · 6d", TrackParser.parse(file).reason(needsApproval = false, now))
+
+        TrackParser.clearWaiting(file)
+        assertEquals("blocked", TrackParser.parse(file).status)
+        assertEquals("Approval in its tab; Front: publish X (ui#7) · 6d", TrackParser.parse(file).reason(needsApproval = true, now))
+
+        TrackParser.clearBlocked(file)
+        assertEquals("active", TrackParser.parse(file).status)
+        assertEquals("", TrackParser.parse(file).reason(needsApproval = false, now))
     }
 
     @Test

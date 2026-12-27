@@ -28,7 +28,7 @@ data class ExtractedSessionContext(
 /**
  * Extracts recent clean conversation turns from the previous agent's local session log
  * (Claude Code, Codex, Antigravity, or GitHub Copilot) and writes `.agents/tracks/<slug>.context.md`
- * so the incoming agent can continue directly from the real conversation without requiring `/handoff save`.
+ * so the incoming agent can continue directly from the real conversation without requiring `/track save`.
  */
 object SessionContextExtractor {
     private val LOG = Logger.getInstance(SessionContextExtractor::class.java)
@@ -382,7 +382,9 @@ object SessionContextExtractor {
             val sample = "$head\n$tail"
 
             val matchesTrack = names.any { n ->
-                sample.contains("/handoff take $n") ||
+                sample.contains("/track take $n") ||
+                    sample.contains("/track save $n") ||
+                    sample.contains("/handoff take $n") ||
                     sample.contains("/handoff save $n") ||
                     sample.contains(".agents/tracks/$n.md") ||
                     sample.contains("tracks/$n.md")

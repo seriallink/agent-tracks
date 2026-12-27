@@ -11,12 +11,12 @@ class TabMatchingTest {
     @Test
     fun `a claude session is titled before anything else is sent`() {
         assertEquals(
-            listOf("/rename My track", "/model claude-x", "/handoff new my-track"),
-            TabNavigator.firstMessages("My  track", "claude-x", "/handoff new my-track").map { it.first },
+            listOf("/rename My track", "/model claude-x", "/track new my-track"),
+            TabNavigator.firstMessages("My  track", "claude-x", "/track new my-track").map { it.first },
         )
         assertEquals(
-            listOf("/rename Docs", "/handoff take docs"),
-            TabNavigator.firstMessages("Docs", null, "/handoff take docs").map { it.first },
+            listOf("/rename Docs", "/track take docs"),
+            TabNavigator.firstMessages("Docs", null, "/track take docs").map { it.first },
         )
     }
 
@@ -85,6 +85,9 @@ class TabMatchingTest {
         assertTrue(TabNavigator.matchesTrackTitle("Handoff Take Vulns", listOf("vulns")))
         assertTrue(TabNavigator.matchesTrackTitle("/handoff take tests", listOf("tests")))
         assertTrue(TabNavigator.matchesTrackTitle("/handoff save features", listOf("features")))
+        assertTrue(TabNavigator.matchesTrackTitle("/track take tests", listOf("tests")))
+        assertTrue(TabNavigator.matchesTrackTitle("/track new ideas", listOf("ideas")))
+        assertFalse(TabNavigator.matchesTrackTitle("Track take tests", listOf("tests")))
         assertTrue(TabNavigator.matchesTrackTitle("Take fixes handoff", listOf("fixes")))
         assertTrue(TabNavigator.matchesTrackTitle("Resume Docs handoff", listOf("docs")))
         assertTrue(TabNavigator.matchesTrackTitle("Milestones", listOf("milestones")))

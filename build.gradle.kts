@@ -6,7 +6,7 @@ plugins {
 }
 
 group = "dev.monaco"
-version = "0.20.0"
+version = "0.22.0"
 
 repositories {
     mavenCentral()
@@ -56,11 +56,12 @@ intellijPlatform {
 
             <h3>Indicators (live Status column)</h3>
             <ul>
-              <li><b>▲ Pending</b> (orange, bold): the track waits for your decision, or its session for an approval; see the Action column.</li>
+              <li><b>▲ Pending</b> (orange, bold): the track waits for your decision, or its session for an approval; see the Reason column.</li>
+              <li><b>⊘ Blocked</b> (red): someone else, or other work, holds the track up; see the Reason column.</li>
               <li><b>● Working</b> (green): the agent is currently running.</li>
               <li><b>● Unread</b> (blue): the agent finished in the background and has an unread reply.</li>
               <li><b>● Idle</b>: the active owner's tab is open and ready.</li>
-              <li><b>○ Closed</b> (gray): the tab is closed; double-click to reopen or start a session with <code>/handoff take &lt;track&gt;</code>.</li>
+              <li><b>○ Closed</b> (gray): the tab is closed; double-click to reopen or start a session with <code>/track take &lt;track&gt;</code>.</li>
               <li><b>Archived</b> (gray): track moved to <code>.agents/tracks/archive/</code>.</li>
               <li><b>Worktrees</b>: number of git worktrees listed in the track's frontmatter.</li>
             </ul>
@@ -70,8 +71,8 @@ intellijPlatform {
               <li><b>Refresh</b>: reload tracks and open-tab indicators.</li>
               <li><b>New Track (+)</b>: create a new <code>.agents/tracks/&lt;slug&gt;.md</code> file.</li>
               <li><b>Import Open Tabs</b>: create missing track files from currently open Claude Code and Air tabs.</li>
-              <li><b>Open Agent Tab</b> (or <b>double-click</b>): focus the owner's tab, reopen it if closed, or open a new session with <code>/handoff take &lt;track&gt;</code> copied.</li>
-              <li><b>Switch Agent</b>: change owner, copy <code>/handoff take &lt;track&gt;</code>, and focus/open the new agent's tab.</li>
+              <li><b>Open Agent Tab</b> (or <b>double-click</b>): focus the owner's tab, reopen it if closed, or open a new session with <code>/track take &lt;track&gt;</code> copied.</li>
+              <li><b>Switch Agent</b>: change owner, copy <code>/track take &lt;track&gt;</code>, and focus/open the new agent's tab.</li>
               <li><b>Edit Track (.md)</b>: open the track's markdown file in the editor.</li>
               <li><b>Archive / Restore</b>: move a track to or from <code>.agents/tracks/archive/</code>.</li>
               <li><b>Show Archived</b> (clock icon): toggle archived tracks in the table and search.</li>
@@ -82,7 +83,7 @@ intellijPlatform {
             <h3>Right-click menu</h3>
             <ul>
               <li><b>Focus / Open Tab</b>, <b>Switch Agent...</b>, <b>Close Other Agent Tabs</b> (closes duplicate inactive tabs for that track).</li>
-              <li><b>Copy '/handoff save &lt;track&gt;'</b> and <b>Copy '/handoff take &lt;track&gt;'</b>.</li>
+              <li><b>Copy '/track save &lt;track&gt;'</b> and <b>Copy '/track take &lt;track&gt;'</b>.</li>
               <li><b>Open Track File (.md)</b>, <b>Rename Track...</b>, <b>Archive / Restore Track</b>, <b>Delete Track...</b>.</li>
             </ul>
 
@@ -90,11 +91,11 @@ intellijPlatform {
             <p>Type to filter by track name, owner, status, goal, branch/worktree, or the keywords
             <code>open</code>, <code>closed</code> and <code>archived</code>.</p>
 
-            <h3>Handoff workflow</h3>
+            <h3>Changing agents</h3>
             <ol>
-              <li>In the current agent, run <code>/handoff save &lt;track&gt;</code>.</li>
+              <li>In the current agent, run <code>/track save &lt;track&gt;</code>.</li>
               <li>Click <b>Switch Agent</b> on the track and pick the next agent.</li>
-              <li>Paste <code>/handoff take &lt;track&gt;</code> (already copied) into the new agent's tab.</li>
+              <li>Paste <code>/track take &lt;track&gt;</code> (already copied) into the new agent's tab.</li>
             </ol>
         """.trimIndent()
         ideaVersion {

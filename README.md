@@ -17,20 +17,21 @@ track, its current owner, live activity, and linked git worktrees.
 - **Automatic track discovery:** resolves `.agents/tracks/` in the open project
   root or its parent directory (for multi-repo workspaces) and reloads on disk
   changes.
-- **Live `Status` column:** shows `Pending` (orange, bold), `Working` (green),
+- **Live `Status` column:** shows `Pending` (orange, bold), `Blocked` (red), `Working` (green),
   `Background` (green, commands or subagents still running after the turn),
   `Unread` (blue), `Idle`, and `Closed` by reading live tab state from Claude
   Code and JetBrains Air.
-- **`Action` column:** what each track waits for you to decide or do, recorded
-  by its session with `sessions.mjs wait`, or an approval pending in its tab.
+- **`Reason` column:** why a track does not go on. `Pending` is up to you: a decision
+  recorded with `sessions.mjs wait`, or an approval in its tab. `Blocked` is up to
+  someone else, recorded with `sessions.mjs block`, with the days it has lasted.
 - **`Now` and `Conflicts` columns:** show what each track is doing, and warn when
   two tracks claim the same issue, pull request or advisory, list the same
   worktree, or change the same file in different worktrees.
-- **New Track** starts the agent with `/handoff new <track>`: it asks for the goal
+- **New Track** starts the agent with `/track new <track>`: it asks for the goal
   and the limits of the track, and compares them with the other tracks. Choose the
   model the session starts with, from the ones the agent lists.
 - **Tracks can start each other:** when you agree, a session runs
-  `sessions.mjs start <track>`. The plugin sends `/handoff start <track>` to that
+  `sessions.mjs start <track>`. The plugin sends `/track start <track>` to that
   track's Claude Code session, after its current turn, and notifies you. For the
   other agents it opens the session and copies the command.
 - **One-click navigation & handoff:**
@@ -39,7 +40,7 @@ track, its current owner, live activity, and linked git worktrees.
     the outgoing agent's local session log into `.agents/tracks/<slug>.context.md`,
     updates the track owner, closes the old tab, launches the target agent, with the
     model you choose, sends
-    `/handoff take <track>`, and renames the tab back to the track title.
+    `/track take <track>`, and renames the tab back to the track title.
   - **Link to Active Editor Tab** binds any track to the currently focused agent
     session tab.
 - **Search, archive & customizable columns:** filter by name, owner, status,
@@ -84,9 +85,9 @@ This produces `build/distributions/agent-tracks-<version>.zip` and
    Plugin Repositories...** and add
    `file:///path/to/agent-tracks/build/distributions/updatePlugins.xml`.
 
-## Companion `/handoff` skill
+## Companion `/track` skill
 
-This repository includes the companion `/handoff` skill in [`skill/handoff/`](skill/handoff/)
+This repository includes the companion `/track` skill in [`skill/track/`](skill/track/)
 (`SKILL.md` and `sessions.mjs`), which teaches Claude Code, Codex, Antigravity,
 and GitHub Copilot how to save, claim, and summarize `.agents/tracks/*.md`
 files.
@@ -99,21 +100,25 @@ sessions.mjs claim fixes graphql#12        # refused when another track holds it
 sessions.mjs inbox vulns "..." --from fixes  # leave work to the track that owns it
 sessions.mjs start vulns "..." --from fixes  # the same, and have it begin now
 sessions.mjs now fixes "..."               # one line shown in the Now column
-sessions.mjs wait fixes "Approve PR 12"    # shown in the Action column
+sessions.mjs wait fixes "Approve PR 12"    # up to you
+sessions.mjs block fixes "Front: publish X" --on ui#7   # up to someone else
 sessions.mjs check --remote                # conflicts, stale tracks, closed claims
 ```
+
+The skill was called `/handoff`; [`skill/handoff/`](skill/handoff/) keeps the old
+name working and can be linked next to it.
 
 Install it globally so it is available in every project:
 
 - **macOS / Linux:**
   ```sh
   mkdir -p ~/.agents/skills
-  ln -s /path/to/agent-tracks/skill/handoff ~/.agents/skills/handoff
+  ln -s /path/to/agent-tracks/skill/track ~/.agents/skills/track
   ```
 - **Windows (PowerShell):**
   ```powershell
   New-Item -ItemType Directory -Force "$HOME\.agents\skills" | Out-Null
-  New-Item -ItemType Junction -Path "$HOME\.agents\skills\handoff" -Target "C:\path\to\agent-tracks\skill\handoff"
+  New-Item -ItemType Junction -Path "$HOME\.agents\skills\track" -Target "C:\path\to\agent-tracks\skill\track"
   ```
 
 Agents forget to record that they wait for you. In Claude Code, two optional hooks
@@ -122,9 +127,9 @@ and when you answer.
 
 ```json
 "Stop": [{ "hooks": [{ "type": "command", "timeout": 10,
-  "command": "node ~/.agents/skills/handoff/sessions.mjs hook stop" }] }],
+  "command": "node ~/.agents/skills/track/sessions.mjs hook stop" }] }],
 "UserPromptSubmit": [{ "hooks": [{ "type": "command", "timeout": 10,
-  "command": "node ~/.agents/skills/handoff/sessions.mjs hook prompt" }] }]
+  "command": "node ~/.agents/skills/track/sessions.mjs hook prompt" }] }]
 ```
 
 Requires Node.js 18+ for `sessions.mjs`. Add `.agents/tracks/` to your global

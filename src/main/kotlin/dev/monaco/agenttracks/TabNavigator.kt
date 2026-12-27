@@ -67,7 +67,7 @@ object TabNavigator {
             .filter { !it.archived && it.title.isNotBlank() && matchesTrackTitle(it.title, candidateNames) }
             .filter { owner.isBlank() || owner == "none" || it.agent == owner }
         if (matching.isEmpty()) return null
-        // Prefer exact title match (e.g. "Tests") over handoff-prefixed duplicates (e.g. "/handoff take tests").
+        // Prefer exact title match (e.g. "Tests") over handoff-prefixed duplicates (e.g. "/track take tests").
         val exact = matching.filter { c -> candidateNames.any { it == c.title.trim().lowercase() } }
         val pool = if (exact.isNotEmpty()) exact else matching
         return pool.maxByOrNull { it.updatedAtMs }
@@ -207,7 +207,9 @@ object TabNavigator {
         }
     }
 
-    internal val HANDOFF_TITLE_RE = Regex("^/?handoff(?:\\s+(?:take|save|resume))?\\s+", RegexOption.IGNORE_CASE)
+    /** The command, in its former name too, that an agent may use as the title of a session. */
+    internal val HANDOFF_TITLE_RE =
+        Regex("^(?:/?handoff|/track)(?:\\s+(?:take|save|resume|new|start))?\\s+", RegexOption.IGNORE_CASE)
     private val HANDOFF_SUFFIX_RE = Regex("^(?:take|save|resume|claim)\\s+(.+?)\\s+handoff$", RegexOption.IGNORE_CASE)
 
     internal fun normalizeTabTitle(title: String): String {
@@ -317,7 +319,7 @@ object TabNavigator {
         }
 
         // 3. No existing tab for this owner -> copy resume command & open a new tab for that agent
-        val resumeCmd = "/handoff $verb ${track.track}"
+        val resumeCmd = "/track $verb ${track.track}"
         val contextHint = contextFile?.let {
             " First read `${it.toString().replace("\\", "/")}` (recent turns exported from the previous agent) so you continue directly from the real conversation."
         }.orEmpty()
@@ -720,7 +722,7 @@ object TabNavigator {
 
     /**
      * Renames an Air session tab (`AgentThreadViewVirtualFile`) as a manual title so ACP/Codex/Copilot
-     * agents do not overwrite it with `/handoff take ...`, and forces the editor tab presentation to refresh.
+     * agents do not overwrite it with `/track take ...`, and forces the editor tab presentation to refresh.
      */
     fun renameAirSessionIfSupported(project: Project, vf: VirtualFile, newTitle: String): Boolean {
         if (newTitle.isBlank()) return false
@@ -1111,7 +1113,7 @@ object TabNavigator {
      * against `beforeFiles`) for up to 2 minutes:
      * - keeps `session.url` and `session.air_id` updated if the Air tab transitions from a draft to a live session
      * - restores the track title via `renameAirSessionIfSupported` whenever the agent generates an AI title
-     *   (e.g. `Take over vulnerability handoff` or `/handoff take vulns`).
+     *   (e.g. `Take over vulnerability handoff` or `/track take vulns`).
      */
     private fun scheduleAirTabSync(project: Project, track: AgentTrack, beforeFiles: Set<VirtualFile>) {
         var trackedVf: VirtualFile? = null
@@ -1179,7 +1181,7 @@ object TabNavigator {
 
     /**
      * Launches a new JetBrains Air session pre-selected for `owner` (`codex`, `antigravity`, `copilot`),
-     * titled `trackTitle`, and immediately sends `initialPrompt` (`/handoff take <track>`) via
+     * titled `trackTitle`, and immediately sends `initialPrompt` (`/track take <track>`) via
      * `AgentNewSessionLauncher.startWithMessage(...)`. Falls back to `launchNewSession` if unavailable.
      */
     private fun launchAirSessionForAgent(
@@ -1251,7 +1253,7 @@ object TabNavigator {
             val sessionFolderId = runCatching { context.javaClass.getMethod("getSessionFolderId").invoke(context) }.getOrNull()
 
             // Primary path (only when initialPrompt is provided, e.g. Switch Agent):
-            // AgentNewSessionLauncher.startWithMessage(...) — sets tab title & sends /handoff once!
+            // AgentNewSessionLauncher.startWithMessage(...) — sets tab title & sends /track once!
             val started = if (!initialPrompt.isNullOrBlank()) {
                 runCatching {
                     val launcherKt = airCl.loadClass("com.intellij.air.frontend.launch.AgentNewSessionLauncherKt")
