@@ -79,11 +79,20 @@ This produces `build/distributions/agent-tracks-<version>.zip` and
 
 ## Install
 
-1. **Settings -> Plugins -> Gear icon -> Install Plugin from Disk...** and
-   select `build/distributions/agent-tracks-<version>.zip`.
-2. Optional (for 1-click updates): **Settings -> Plugins -> Gear icon -> Manage
-   Plugin Repositories...** and add
-   `file:///path/to/agent-tracks/build/distributions/updatePlugins.xml`.
+In **Settings -> Plugins -> Gear icon -> Manage Plugin Repositories...**, add
+
+```
+https://github.com/seriallink/agent-tracks/releases/latest/download/updatePlugins.xml
+```
+
+then search for **Agent Tracks** in the Marketplace tab. New versions arrive as plugin
+updates. To try a pre-release, or to install without the repository, download the zip
+from [Releases](https://github.com/seriallink/agent-tracks/releases) and use **Install
+Plugin from Disk...**.
+
+To run local builds, add
+`file:///path/to/agent-tracks/build/distributions/updatePlugins.xml` instead; the
+**Update Plugin** button installs from there.
 
 ## Companion `/track` skill
 
@@ -134,3 +143,17 @@ and when you answer.
 
 Requires Node.js 18+ for `sessions.mjs`. Add `.agents/tracks/` to your global
 gitignore (`git config --global core.excludesFile`) so track files stay local.
+
+## Release
+
+Each version is published as a pre-release and promoted once it was tried in the IDE;
+the update address offers only promoted versions.
+
+```sh
+scripts/release.sh publish notes.md   # the version in build.gradle.kts, from main
+scripts/release.sh promote 1.2.3
+```
+
+## License
+
+[MIT](LICENSE)
