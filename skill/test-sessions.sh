@@ -42,6 +42,15 @@ ok "tracks stay writable while a start waits" "[ $r = 0 ]"
 node "$S" accept fixes > "$W/acc"; wait $pid
 ok "start waits until the track accepts" "grep -q 'fixes accepted and is starting' $W/out && [ -z \"\$(ls $T/.requests)\" ]"
 ok "accept names the request and leaves it in the inbox" "grep -qF 'from features: do \"this\" now' $W/acc && grep -qF 'do \"this\" now' $T/fixes.md"
+cp $T/fixes.md "$W/before.md"
+node "$S" reload --all --from features --wait 20 > "$W/out" & pid=$!
+until ls $T/.requests/*-fixes.json >/dev/null 2>&1; do sleep 0.1; done
+node "$S" accept fixes > "$W/acc"; wait $pid
+ok "a reload is accepted as a reload, and leaves no work behind" "grep -q '^reloading: fixes$' $W/out && grep -q 'RELOAD ONLY' $W/acc && ! grep -q inbox $W/acc && cmp -s $W/before.md $T/fixes.md"
+node "$S" reload fixes --from features --wait 20 > "$W/out" & pid=$!
+until ls $T/.requests/*-fixes.json >/dev/null 2>&1; do sleep 0.1; done
+sed -i 's/"status":"pending"/"status":"closed"/' $T/.requests/*-fixes.json; wait $pid
+ok "a reload says when a track has no open session" "grep -q '^no open session: fixes$' $W/out && [ -z \"\$(ls $T/.requests)\" ]"
 node "$S" start fixes later --from features --wait 0 > "$W/out"
 ok "start says when nothing took the request" "grep -q 'not started yet' $W/out"
 node "$S" start fixes x --from fixes 2>/dev/null; r=$?

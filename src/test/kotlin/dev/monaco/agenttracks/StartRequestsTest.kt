@@ -16,17 +16,27 @@ class StartRequestsTest {
 
     private val created = OffsetDateTime.parse("2026-12-26T10:00:00-03:00")
 
-    private fun request(status: String = "pending", track: String = "performance"): StartRequest? {
+    private fun request(status: String = "pending", track: String = "performance", kind: String = "start"): StartRequest? {
         val file = tmp.resolve("1-performance.json")
         Files.writeString(
             file,
-            """{"track":"$track","from":"benchmark","text":"a \"b\"","created_at":"$created","status":"$status"}""",
+            """{"track":"$track","from":"benchmark","text":"a \"b\"","created_at":"$created","status":"$status","kind":"$kind"}""",
         )
         return StartRequest.parse(file)
     }
 
-    private fun step(status: String, seconds: Long, activity: TabActivity?) =
-        StartRequests.nextStep(request(status)!!, created.plusSeconds(seconds), activity)
+    private fun step(status: String, seconds: Long, activity: TabActivity?, kind: String = "start") =
+        StartRequests.nextStep(request(status, kind = kind)!!, created.plusSeconds(seconds), activity)
+
+    @Test
+    fun `a reload reaches only open sessions, waits for a long turn and never asks the user`() {
+        assertEquals(StartStep.SEND, step("pending", 1, TabActivity.OPEN, "reload"))
+        assertEquals(StartStep.NOT_OPEN, step("pending", 6, null, "reload"))
+        assertEquals(StartStep.WAIT, step("pending", 3600, TabActivity.WORKING, "reload"))
+        assertEquals(StartStep.SEND, step("pending", 3600, TabActivity.OPEN, "reload"))
+        assertEquals(StartStep.DROP, step("pending", 3 * 3600, TabActivity.WORKING, "reload"))
+        assertEquals(StartStep.WAIT, step("closed", 60, null, "reload"))
+    }
 
     @Test
     fun `an idle track starts at once and a busy one when it finishes`() {

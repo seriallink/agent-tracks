@@ -13,6 +13,7 @@
 //   node sessions.mjs hook stop|prompt   (Claude Code hooks; input on stdin)
 //   node sessions.mjs inbox <track> "<text>" --from <track>
 //   node sessions.mjs start <track> "<text>" --from <track>
+//   node sessions.mjs reload <track...>|--all --from <track>
 //   node sessions.mjs accept <track>
 //   node sessions.mjs check [--remote] [--json]
 //   node sessions.mjs overview [<track>...] [--remote]
@@ -718,18 +719,12 @@ async function start(slug, text) {
   inbox(slug, text);
   if (owner === "none") fail(`"${slug}" has no agent, so nothing can start it; the request stays in its inbox`, 3);
 
-  const dir = requestsDir();
-  fs.mkdirSync(dir, { recursive: true });
-  const request = path.join(dir, `${Date.now()}-${slug}.json`);
-  const body = { track: slug, from, text: text.replace(/\s+/g, " ").trim(), created_at: localIso(), status: "pending" };
-  fs.writeFileSync(`${request}.tmp`, JSON.stringify(body));
-  fs.renameSync(`${request}.tmp`, request);
-
+  const request = ring(slug, from, "start", text.replace(/\s+/g, " ").trim());
   const seconds = Number(opt("wait", "60"));
   let status = "pending";
   for (const end = Date.now() + seconds * 1000; Date.now() < end; await sleep(500)) {
     if (!fs.existsSync(request)) return console.log(`${slug} accepted and is starting`);
-    try { status = JSON.parse(fs.readFileSync(request, "utf8")).status; } catch { /* being written */ }
+    status = statusOf(request) || status;
     if (status === "sent" && owner !== "claude") break;
   }
   if (status === "sent" && owner !== "claude") console.log(`the IDE opened ${slug} (${owner}) and copied the command; the user has to paste it there`);
@@ -737,19 +732,66 @@ async function start(slug, text) {
   else console.log(`sent to ${slug}, which has not accepted yet; the IDE tells the user if it does not`);
 }
 
+function ring(slug, from, kind, text) {
+  const dir = requestsDir();
+  fs.mkdirSync(dir, { recursive: true });
+  const request = path.join(dir, `${Date.now()}-${slug}.json`);
+  fs.writeFileSync(`${request}.tmp`, JSON.stringify({ track: slug, from, kind, text, created_at: localIso(), status: "pending" }));
+  fs.renameSync(`${request}.tmp`, request);
+  return request;
+}
+
+// Has the open sessions of other tracks read the rules again. Leaves nothing in their inbox: there is no work in it.
+async function reload(slugs) {
+  const from = opt("from", "");
+  if (!from) fail("reload needs --from <track>");
+  const list = trackFiles(resolveTracksDir()).map((f) => parseTrackFile(f));
+  const unknown = slugs.filter((slug) => !list.some((t) => t.track === slug));
+  if (unknown.length) fail(`no track ${unknown.join(", ")}`);
+  const targets = list.filter((t) => t.track !== from && (args.includes("--all") ? t.owner !== "none" : slugs.includes(t.track)));
+  if (!targets.length) fail("name the tracks to reload, or pass --all");
+
+  const claude = targets.filter((t) => t.owner === "claude");
+  const open = new Map(claude.map((t) => [t.track, ring(t.track, from, "reload", "reload only")]));
+  const done = [];
+  const closed = [];
+  for (const end = Date.now() + Number(opt("wait", "90")) * 1000; open.size && Date.now() < end; await sleep(500)) {
+    for (const [slug, file] of open) {
+      if (!fs.existsSync(file)) done.push(slug);
+      else if (statusOf(file) === "closed") {
+        fs.rmSync(file, { force: true });
+        closed.push(slug);
+      } else continue;
+      open.delete(slug);
+    }
+  }
+  const say = (label, names) => names.length && console.log(`${label}: ${names.join(", ")}`);
+  say("reloading", done);
+  say("no open session", closed);
+  say("not yet, because the session is busy, holds a draft or the IDE is closed; it reloads when it can within 2 hours", [...open.keys()]);
+  say("ask the user to run /track reload there", targets.filter((t) => t.owner !== "claude").map((t) => `${t.track} (${t.owner})`));
+}
+
+function statusOf(request) {
+  try { return JSON.parse(fs.readFileSync(request, "utf8")).status; } catch { return ""; /* being written, or gone */ }
+}
+
 function accept(slug) {
   const file = path.join(resolveTracksDir(), `${slug}.md`);
   if (!fs.existsSync(file)) fail(`no track "${slug}" in ${resolveTracksDir()}`);
   const dir = requestsDir();
   const asked = [];
+  let reloads = 0;
   for (const f of fs.existsSync(dir) ? fs.readdirSync(dir).sort() : []) {
     if (!f.endsWith(".json")) continue;
     let request;
     try { request = JSON.parse(fs.readFileSync(path.join(dir, f), "utf8")); } catch { continue; }
     if (request.track !== slug) continue;
     fs.rmSync(path.join(dir, f), { force: true });
-    asked.push(`- from ${request.from}: ${request.text}`);
+    if (request.kind === "reload") reloads++;
+    else asked.push(`- from ${request.from}: ${request.text}`);
   }
+  if (reloads && !asked.length) return console.log("RELOAD ONLY: follow \"Catch up in the same session\" in the skill. Read, change nothing, and do not start or continue any work.");
   console.log(asked.length ? `asked to start now:\n${asked.join("\n")}` : "no start request; ask the user which inbox entry to start");
   console.log(`open inbox:\n${openInbox(fs.readFileSync(file, "utf8")).join("\n") || "none"}`);
 }
@@ -953,10 +995,11 @@ else if (cmd === "block" && positional.length > 1) setBlocked(positional[0], pos
 else if (cmd === "hook") await hook(positional[0]).catch(() => {});
 else if (cmd === "inbox" && positional.length > 1) inbox(positional[0], positional.slice(1).join(" "));
 else if (cmd === "start" && positional.length > 1) await start(positional[0], positional.slice(1).join(" "));
+else if (cmd === "reload" && (positional.length || args.includes("--all"))) await reload(positional);
 else if (cmd === "accept" && positional.length === 1) accept(positional[0]);
 else if (cmd === "check") await check();
 else if (cmd === "overview") await overview(positional);
 else {
-  console.error("usage: sessions.mjs list [--agent claude|codex] [--scope dir] [--limit N] [--all]\n       sessions.mjs show <title|id> [--agent claude|codex] [--scope dir] [--turns N] [--chars N]\n       sessions.mjs tracks [--scope dir] [--json] [--all]\n       sessions.mjs claim|release <track> <ref...>\n       sessions.mjs now <track> <text>\n       sessions.mjs wait <track> <text>\n       sessions.mjs block <track> <text> [--on <ref>]\n       sessions.mjs inbox <track> <text> --from <track>\n       sessions.mjs start <track> <text> --from <track>\n       sessions.mjs accept <track>\n       sessions.mjs check [--remote] [--json]\n       sessions.mjs overview [<track>...] [--remote]");
+  console.error("usage: sessions.mjs list [--agent claude|codex] [--scope dir] [--limit N] [--all]\n       sessions.mjs show <title|id> [--agent claude|codex] [--scope dir] [--turns N] [--chars N]\n       sessions.mjs tracks [--scope dir] [--json] [--all]\n       sessions.mjs claim|release <track> <ref...>\n       sessions.mjs now <track> <text>\n       sessions.mjs wait <track> <text>\n       sessions.mjs block <track> <text> [--on <ref>]\n       sessions.mjs inbox <track> <text> --from <track>\n       sessions.mjs start <track> <text> --from <track>\n       sessions.mjs reload <track...>|--all --from <track>\n       sessions.mjs accept <track>\n       sessions.mjs check [--remote] [--json]\n       sessions.mjs overview [<track>...] [--remote]");
   process.exit(1);
 }

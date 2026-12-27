@@ -858,16 +858,17 @@ object TabNavigator {
     /**
      * Sends [command] to the Claude Code session of [track], reopening its tab or starting a session when needed.
      * A tab loads its page only when shown, so it may be selected for a moment; the user's tab comes back after.
+     * [onDone] runs once the editor is back to how it was.
      */
-    fun sendToClaudeTrack(project: Project, track: AgentTrack, command: String) {
+    fun sendToClaudeTrack(project: Project, track: AgentTrack, command: String, onDone: () -> Unit = {}) {
         val editors = FileEditorManager.getInstance(project)
         val previous = editors.selectedFiles.firstOrNull()
         if (findOpenTab(project, track) == null) {
             val message = focusOrOpenForTrack(project, track, runHandoffIfNew = true, verb = "start")
-            if (!message.startsWith("Reopened")) return
+            if (!message.startsWith("Reopened")) return onDone()
         }
-        val tab = findOpenTab(project, track)?.file ?: return
-        if (trySendPromptToClaudeTab(project, tab, command, keepDraft = true)) return
+        val tab = findOpenTab(project, track)?.file ?: return onDone()
+        if (trySendPromptToClaudeTab(project, tab, command, keepDraft = true)) return onDone()
 
         editors.openFile(tab, true)
         sendWhenLoaded(project, tab, command) {
@@ -876,6 +877,7 @@ object TabNavigator {
                 if (!project.isDisposed && previous != null && previous.isValid && editors.selectedFiles.firstOrNull() == tab) {
                     editors.openFile(previous, true)
                 }
+                onDone()
             }.apply { isRepeats = false }.start()
         }
     }
