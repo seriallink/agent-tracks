@@ -227,6 +227,8 @@ Create or update `<tracksDir>/<slug>.md`:
 
 ### 3. Claim / resume a track (`/track take <track>` or `/track <track>`)
 
+When this session already works on the track, do a reload (3a) instead.
+
 1. Read `<tracksDir>/<slug>.md` (and `<tracksDir>/<slug>.context.md` if it
    exists — it contains recent real conversation turns automatically exported
    from the outgoing agent's session log by Agent Tracks — plus
@@ -274,6 +276,23 @@ Create or update `<tracksDir>/<slug>.md`:
      actions not to redo.
    Take over the track and its worktrees, including cleanup after merge, and
    ask the user how they want to proceed if the next step is not already clear.
+
+### 3a. Catch up in the same session (`/track reload [<track>]`)
+
+For a session that already works on the track and has to learn what changed around
+it: the rules, the track file or its inbox. Without a name, it is this session's
+track. The conversation stays as the main context.
+
+1. Read again this file, the project's `AGENTS.local.md` when it exists, and the
+   track file. Read `MEMORY.md` for notes that are new to this conversation.
+2. Run `node ~/.agents/skills/track/sessions.mjs overview <track>`.
+3. Bring the track up to date with what this conversation knows: `now`, `wait`,
+   `block`, claims, and steps in `Next` that are done. Leave `owner`, `session` and
+   `Scope` alone. When the track belongs to another agent or session by now, say so
+   and change nothing.
+4. Reply in a few lines, in the user's language: what is new for this session, what
+   was corrected in the track, and open inbox entries. Do not give the full summary
+   of `take`, and do not start work.
 
 ### 4. Finish / archive a track
 

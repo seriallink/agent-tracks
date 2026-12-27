@@ -87,6 +87,7 @@ class TabMatchingTest {
         assertTrue(TabNavigator.matchesTrackTitle("/handoff save features", listOf("features")))
         assertTrue(TabNavigator.matchesTrackTitle("/track take tests", listOf("tests")))
         assertTrue(TabNavigator.matchesTrackTitle("/track new ideas", listOf("ideas")))
+        assertTrue(TabNavigator.matchesTrackTitle("/track reload ideas", listOf("ideas")))
         assertFalse(TabNavigator.matchesTrackTitle("Track take tests", listOf("tests")))
         assertTrue(TabNavigator.matchesTrackTitle("Take fixes handoff", listOf("fixes")))
         assertTrue(TabNavigator.matchesTrackTitle("Resume Docs handoff", listOf("docs")))

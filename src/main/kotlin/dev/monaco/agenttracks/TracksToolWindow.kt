@@ -207,6 +207,9 @@ private class TracksPanel(private val project: Project) : JPanel(BorderLayout())
             add(iconAction("Switch Agent", "Assign another agent as owner, copy /track take and focus/open its tab", AllIcons.Actions.SwapPanels) {
                 selectedTrack()?.let { switchOwner(it) }
             })
+            add(iconAction("Reload Session", "Have the selected track's open session read its track and the rules again", AllIcons.Actions.ForceRefresh) {
+                selectedTrack()?.let { statusLabel.text = TabNavigator.reloadSession(project, it) }
+            })
             val linkIcon = IconLoader.getIcon("/icons/linkTab.svg", TracksPanel::class.java)
             add(iconAction("Link to Active Editor Tab", "Bind the selected track to the currently focused agent tab", linkIcon) {
                 selectedTrack()?.let { linkToActiveTab(it) }
@@ -649,6 +652,9 @@ private class TracksPanel(private val project: Project) : JPanel(BorderLayout())
             })
             add(iconAction("Switch Agent...", "", AllIcons.Actions.SwapPanels) {
                 switchOwner(track)
+            })
+            add(iconAction("Reload Session", "", AllIcons.Actions.ForceRefresh) {
+                statusLabel.text = TabNavigator.reloadSession(project, track)
             })
             if (track.waiting.isNotEmpty()) {
                 add(iconAction("Clear Pending", "", AllIcons.Actions.Checked) {

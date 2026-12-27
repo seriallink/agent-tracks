@@ -41,6 +41,8 @@ track, its current owner, live activity, and linked git worktrees.
     updates the track owner, closes the old tab, launches the target agent, with the
     model you choose, sends
     `/track take <track>`, and renames the tab back to the track title.
+  - **Reload Session** sends `/track reload <track>`, which has the open session read
+    its track and the rules again, for example after they changed.
   - **Link to Active Editor Tab** binds any track to the currently focused agent
     session tab.
 - **Search, archive & customizable columns:** filter by name, owner, status,

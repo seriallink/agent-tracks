@@ -209,7 +209,7 @@ object TabNavigator {
 
     /** The command, in its former name too, that an agent may use as the title of a session. */
     internal val HANDOFF_TITLE_RE =
-        Regex("^(?:/?handoff|/track)(?:\\s+(?:take|save|resume|new|start))?\\s+", RegexOption.IGNORE_CASE)
+        Regex("^(?:/?handoff|/track)(?:\\s+(?:take|save|resume|new|start|reload))?\\s+", RegexOption.IGNORE_CASE)
     private val HANDOFF_SUFFIX_RE = Regex("^(?:take|save|resume|claim)\\s+(.+?)\\s+handoff$", RegexOption.IGNORE_CASE)
 
     internal fun normalizeTabTitle(title: String): String {
@@ -834,6 +834,25 @@ object TabNavigator {
         }
         applyTrackTitleIfSupported(vf, newTitle)
         runCatching { FileEditorManagerEx.getInstanceEx(project).updateFilePresentation(vf) }
+    }
+
+    /**
+     * Has the open session of [track] read its track and the rules again, without changing its owner. Returns
+     * what happened, for the status bar.
+     */
+    fun reloadSession(project: Project, track: AgentTrack): String {
+        val command = "/track reload ${track.track}"
+        val tab = findOpenTab(project, track) ?: return "'${track.title}' has no open session to reload."
+        if (tab.activity == TabActivity.WORKING || tab.activity == TabActivity.NEEDS_ACTION) {
+            return "'${track.title}' is in the middle of a turn. Reload it when the turn ends."
+        }
+        if (tab.agent == "claude") {
+            sendToClaudeTrack(project, track, command)
+            return "Sent '$command'. A draft in its message box keeps it from being sent."
+        }
+        FileEditorManager.getInstance(project).openFile(tab.file, true)
+        copyToClipboard(command)
+        return "Copied '$command'. Paste it in the ${AgentInfo.labelFor(tab.agent)} session."
     }
 
     /**
