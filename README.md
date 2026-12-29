@@ -163,6 +163,7 @@ the update address offers only promoted versions.
 ```sh
 scripts/release.sh publish notes.md   # the version in build.gradle.kts, from main
 scripts/release.sh promote 1.2.3
+scripts/release.sh check-skill        # publish runs it: the installed skill must match skill/
 ```
 
 ## License
