@@ -972,6 +972,40 @@ object TabNavigator {
     }
 
     /**
+     * Brings an agent tab into view and runs [command] in it. A Claude Code session gets it typed and sent,
+     * unless it is busy or its message box holds a draft; for the other agents it is copied. Returns what
+     * happened; [onResult] gets the outcome of a tab that still has to load.
+     */
+    fun runInTab(project: Project, tab: OpenAgentTab, command: String, onResult: (String) -> Unit): String {
+        FileEditorManager.getInstance(project).openFile(tab.file, true)
+        copyToClipboard(command)
+        val pasteIt = "Paste '$command' there; it is copied."
+        return when {
+            tab.agent != "claude" -> "Opened '${tab.title}'. $pasteIt"
+            tab.activity == TabActivity.WORKING || tab.activity == TabActivity.NEEDS_ACTION ->
+                "'${tab.title}' is in the middle of a turn. $pasteIt"
+            trySendPromptToClaudeTab(project, tab.file, command, keepDraft = true) ->
+                "Sent '$command' to '${tab.title}'. A draft in its message box keeps it from being sent."
+            else -> {
+                sendWhenLoaded(project, tab.file, command) { sent ->
+                    onResult(if (sent) "Sent '$command' to '${tab.title}'." else "'${tab.title}' did not load. $pasteIt")
+                }
+                "Waiting for '${tab.title}' to load..."
+            }
+        }
+    }
+
+    /** Runs [command] in the session of [track], reopening it when it is closed. */
+    fun runInTrack(project: Project, track: AgentTrack, command: String, onResult: (String) -> Unit): String {
+        findOpenTab(project, track)?.let { return runInTab(project, it, command, onResult) }
+        val opened = focusOrOpenForTrack(project, track, onAsyncResult = onResult)
+        val tab = findOpenTab(project, track)
+        if (tab != null) return runInTab(project, tab, command, onResult)
+        copyToClipboard(command)
+        return "$opened Paste '$command' there; it is copied."
+    }
+
+    /**
      * Has the open session of [track] read its track and the rules again, without changing its owner. Returns
      * what happened, for the status bar.
      */

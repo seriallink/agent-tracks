@@ -99,6 +99,13 @@ class TracksToolWindowFactory : ToolWindowFactory, DumbAware {
         Disposer.register(sessionsContent) { sessionsPanel.dispose() }
         toolWindow.contentManager.addContent(sessionsContent)
 
+        val skillsPanel = SkillsPanel(project)
+        val skillsContent = contentFactory.createContent(skillsPanel, "Skills", false).apply {
+            isCloseable = false
+        }
+        Disposer.register(skillsContent) { skillsPanel.dispose() }
+        toolWindow.contentManager.addContent(skillsContent)
+
         val usagePanel = UsagePanel(project)
         val usageContent = contentFactory.createContent(usagePanel, "Usage", false).apply {
             isCloseable = false

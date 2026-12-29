@@ -25,6 +25,10 @@ track, its current owner, live activity, and linked git worktrees.
   track it belongs to. **Make Track** creates a track for a session and has the
   session propose its goal and scope; **Link to Track** ties it to an existing one;
   double-click opens it. Runs no one opened, such as reviews, are hidden by default.
+- **Skills tab:** the skills of the project, of its workspace and, on request, of
+  your user folder, each listed once. Select one to read its description and
+  sections; **Run** and **Run with Arguments** ask in which track or agent tab, with
+  the focused one selected, and send `/name`; open its `SKILL.md` or its folder.
 - **`Reason` column:** why a track does not go on. `Pending` is up to you: a decision
   recorded with `sessions.mjs wait`, or an approval in its tab. `Blocked` is up to
   someone else, recorded with `sessions.mjs block`, with the days it has lasted.
