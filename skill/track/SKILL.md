@@ -191,7 +191,10 @@ the file does not exist, create it as in "Save a track".
    user what they want to achieve with this track, whether it is permanent or
    ends with a result, and what stays out of it. Ask in the user's language, in
    one short message, and wait for the answer. Do not guess the goal from the
-   title.
+   title. When this conversation already has work in it, the track was made from
+   this session: propose the `Goal` from what was done and asked here instead of
+   asking, and list the worktrees, branches and pull requests this session created,
+   for the user to confirm.
 3. Propose a `Scope` of two or three lines: what is in, what is not and which
    track owns that, and when a temporary track ends. Point out any overlap with
    another track's `Scope` and suggest which one keeps it.

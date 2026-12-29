@@ -21,6 +21,10 @@ track, its current owner, live activity, and linked git worktrees.
   `Background` (green, commands or subagents still running after the turn),
   `Unread` (blue), `Idle`, and `Closed` by reading live tab state from Claude
   Code and JetBrains Air.
+- **Sessions tab:** every Claude Code and Codex session of the workspace, with the
+  track it belongs to. **Make Track** creates a track for a session and has the
+  session propose its goal and scope; **Link to Track** ties it to an existing one;
+  double-click opens it. Runs no one opened, such as reviews, are hidden by default.
 - **`Reason` column:** why a track does not go on. `Pending` is up to you: a decision
   recorded with `sessions.mjs wait`, or an approval in its tab. `Blocked` is up to
   someone else, recorded with `sessions.mjs block`, with the days it has lasted.

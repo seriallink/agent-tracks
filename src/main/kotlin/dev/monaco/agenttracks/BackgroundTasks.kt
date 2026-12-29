@@ -4,9 +4,7 @@ import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import com.intellij.openapi.application.ApplicationManager
 import java.io.RandomAccessFile
-import java.nio.file.Files
 import java.nio.file.Path
-import java.nio.file.Paths
 import java.time.Duration
 import java.time.Instant
 import java.util.concurrent.ConcurrentHashMap
@@ -37,19 +35,10 @@ internal object BackgroundTasks {
         if (now - session.checkedAt > REFRESH_MS) {
             session.checkedAt = now
             ApplicationManager.getApplication().executeOnPooledThread {
-                runCatching { session.refresh(session.file ?: findTranscript(id)?.also { session.file = it } ?: return@executeOnPooledThread) }
+                runCatching { session.refresh(session.file ?: SessionCatalog.claudeTranscript(id)?.also { session.file = it } ?: return@executeOnPooledThread) }
             }
         }
         return session.count
-    }
-
-    private fun findTranscript(id: String): Path? {
-        val home = System.getenv("CLAUDE_CONFIG_DIR")?.let(Paths::get) ?: Paths.get(System.getProperty("user.home"), ".claude")
-        val projects = home.resolve("projects")
-        if (!Files.isDirectory(projects)) return null
-        return Files.list(projects).use { dirs ->
-            dirs.map { it.resolve("$id.jsonl") }.filter(Files::isRegularFile).findFirst().orElse(null)
-        }
     }
 
     internal class Session(private val since: Instant = ideStart) {

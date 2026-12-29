@@ -71,6 +71,20 @@ class TrackParserTest {
     }
 
     @Test
+    fun `a session replaces what tied the track to another one, and leaves with its agent`() {
+        val file = TrackParser.createTrack(tmp, "Docs", "claude", "Goal", sessionUrl = "claude-code://old")
+        TrackParser.linkSession(file, "claude", "s-1", url = "", airId = "")
+        val linked = TrackParser.parse(file).session
+        assertEquals(listOf("s-1", "", ""), listOf(linked.id, linked.url, linked.airId))
+        assertEquals("Goal", TrackParser.parse(file).goal)
+
+        TrackParser.updateOwner(file, "claude", sessionUrl = "claude-code://new")
+        assertEquals("s-1", TrackParser.parse(file).session.id)
+        TrackParser.updateOwner(file, "codex", sessionUrl = "")
+        assertEquals("", TrackParser.parse(file).session.id)
+    }
+
+    @Test
     fun `updateSessionUrl preserves body and updated_at while setting url`() {
         val file = TrackParser.createTrack(tmp, "Tests", "copilot", "Own test infra")
         val before = TrackParser.parse(file)

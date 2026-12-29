@@ -283,6 +283,10 @@ object TrackParser {
         fm = replaceOrAddKey(fm, "status", newStatus)
         fm = replaceOrAddKey(fm, "updated_at", now)
         if (sessionUrl != null) {
+            // The id is of a session of the agent that leaves.
+            if (!Regex("^owner: *$ownerLower *$", RegexOption.MULTILINE).containsMatchIn(match.groupValues[1])) {
+                fm = replaceOrAddNestedKey(fm, "session", "id", "\"\"")
+            }
             fm = replaceOrAddNestedKey(fm, "session", "agent", ownerLower)
             fm = replaceOrAddNestedKey(fm, "session", "url", "\"$sessionUrl\"")
             fm = replaceOrAddNestedKey(fm, "session", "air_id", "\"${airId.orEmpty()}\"")
@@ -308,6 +312,18 @@ object TrackParser {
             else -> "active"
         }
         if (track.status == "waiting-user" || track.status == "blocked") fm = replaceOrAddKey(fm, "status", status)
+        Files.writeString(file, "---\n$fm\n---\n${match.groupValues[2]}")
+        refreshInIde(file)
+    }
+
+    /** Ties the track to one session of [agent], replacing every reference to another one. */
+    fun linkSession(file: Path, agent: String, id: String, url: String, airId: String) {
+        val raw = Files.readString(file).replace("\r\n", "\n")
+        val match = FRONTMATTER_RE.find(raw) ?: return
+        var fm = match.groupValues[1]
+        for ((key, value) in listOf("agent" to agent.lowercase(), "id" to "\"$id\"", "url" to "\"$url\"", "air_id" to "\"$airId\"")) {
+            fm = replaceOrAddNestedKey(fm, "session", key, value)
+        }
         Files.writeString(file, "---\n$fm\n---\n${match.groupValues[2]}")
         refreshInIde(file)
     }

@@ -42,6 +42,9 @@ data class OpenAgentTab(
     val url: String,
     val activity: TabActivity = TabActivity.OPEN,
     val localSessionId: String = "",
+
+    /** The Claude Code session the tab shows; empty for the other agents and for a tab with no session yet. */
+    val sessionId: String = "",
 )
 
 object TabNavigator {
@@ -203,7 +206,7 @@ object TabNavigator {
         return fem.openFiles.mapNotNull { vf ->
             val agent = detectAgent(vf) ?: return@mapNotNull null
             val title = vf.presentableName.trim().ifEmpty { vf.name.trim() }
-            OpenAgentTab(vf, title, agent, vf.url, detectActivity(vf), extractLocalSessionId(vf))
+            OpenAgentTab(vf, title, agent, vf.url, detectActivity(vf), extractLocalSessionId(vf), claudeSessionOf(vf))
         }
     }
 
@@ -228,9 +231,130 @@ object TabNavigator {
         return candidateNames.any { it == raw || it == norm || it == slug }
     }
 
+    private fun claudeSessionOf(vf: VirtualFile): String = runCatching {
+        SessionCatalog.SESSION_ID.find(vf.javaClass.getMethod("getCurrentPath").invoke(vf) as String)?.value
+    }.getOrNull().orEmpty()
+
+    private fun claudePluginClass(name: String): Class<*>? = runCatching {
+        PluginManagerCore.getPlugin(PluginId.getId("com.github.yhk1038.claude-code-gui"))?.pluginClassLoader
+            ?.loadClass("com.github.yhk1038.claudecodegui.$name")
+    }.getOrNull()
+
+    /** The session a Claude Code tab shows, also when the tab is closed, from the plugin's own record. */
+    private fun claudeSessionOfTab(project: Project, tabUrl: String): String? = runCatching {
+        val service = claudePluginClass("services.EditorTabStateService") ?: return null
+        val companion = service.getField("Companion").get(null)
+        val instance = companion.javaClass.getMethod("getInstance", Project::class.java).invoke(companion, project)
+        val path = service.getMethod("getPath", String::class.java).invoke(instance, tabUrl.removePrefix("claude-code://")) as? String
+        SessionCatalog.SESSION_ID.find(path.orEmpty())?.value
+    }.getOrNull()
+
+    /**
+     * For each track, the sessions it is tied to through the tab it opened or its Air session, which the track
+     * file stores instead of the agent's session id. [airLocalIds] maps session ids to Air's ids.
+     */
+    fun linkedSessionIds(project: Project, tracks: List<AgentTrack>, airLocalIds: Map<String, String>): Map<String, Set<String>> {
+        val sessionOfAirId = airLocalIds.entries.associate { it.value to it.key }
+        val openTabs = listOpenAgentTabs(project)
+        return tracks.associate { track ->
+            track.track to listOfNotNull(
+                sessionOfAirId[track.session.airId],
+                track.session.url.takeIf { it.startsWith("claude-code://") }?.let { url ->
+                    openTabs.firstOrNull { it.url == url }?.sessionId?.ifEmpty { null } ?: claudeSessionOfTab(project, url)
+                },
+            ).toSet()
+        }
+    }
+
+    /** Opens a Claude Code session in a tab, or focuses the tab that shows it. */
+    private fun openClaudeSession(project: Project, sessionId: String, title: String?): Boolean = runCatching {
+        val action = claudePluginClass("actions.OpenClaudeCodeAction") ?: return false
+        val companion = action.getField("Companion").get(null)
+        companion.javaClass.getMethod("openTab", Project::class.java, String::class.java, String::class.java)
+            .invoke(companion, project, "/sessions/$sessionId", title)
+        true
+    }.onFailure { err ->
+        LOG.warn("AgentTracks: could not open the Claude Code session $sessionId", err)
+    }.getOrDefault(false)
+
+    /**
+     * Opens [session] in a tab. [airLocalId] is Air's id of it, which the other agents need. Returns what
+     * happened; [onResult] gets the outcome when Air first has to load older sessions.
+     */
+    internal fun openSession(project: Project, session: AgentSession, airLocalId: String?, onResult: (String) -> Unit): String {
+        val label = AgentInfo.labelFor(session.agent)
+        val open = listOpenAgentTabs(project).firstOrNull {
+            if (session.agent == "claude") it.sessionId == session.id else airLocalId != null && it.localSessionId == airLocalId
+        }
+        if (open != null) {
+            FileEditorManager.getInstance(project).openFile(open.file, true)
+            return "Focused the $label session '${session.title}'."
+        }
+        if (session.agent == "claude") {
+            return if (openClaudeSession(project, session.id, null)) {
+                "Opened the $label session '${session.title}'."
+            } else {
+                "Could not open '${session.title}': the Claude Code plugin did not take it."
+            }
+        }
+        if (airLocalId == null) return "Air has no record of this $label session, so it cannot be opened from here."
+        if (openAirSessionByLocalId(project, airLocalId)) return "Opened the $label session '${session.title}'."
+        searchOlderAirSessions(project, airLocalId, label, session.title, onResult)
+        return "Loading older Agent Sessions to find '${session.title}'..."
+    }
+
+    /**
+     * Opens the session a new [track] was made for and has it agree the track's goal and scope. A Claude Code
+     * session gets the commands itself, unless it is busy; for the other agents the command is copied.
+     */
+    internal fun adoptSession(
+        project: Project,
+        track: AgentTrack,
+        session: AgentSession,
+        airLocalId: String?,
+        onResult: (String) -> Unit,
+    ): String {
+        val command = "/track new ${track.track}"
+        copyToClipboard(command)
+        val opened = openSession(project, session, airLocalId, onResult)
+        if (session.agent != "claude") return "$opened Paste '$command' there."
+
+        val deadline = System.currentTimeMillis() + 30_000L
+        var named = false
+        val timer = Timer(500, null)
+        fun finish(message: String) {
+            timer.stop()
+            onResult(message)
+        }
+        timer.addActionListener {
+            if (project.isDisposed) return@addActionListener timer.stop()
+            val expired = System.currentTimeMillis() > deadline
+            val tab = listOpenAgentTabs(project).firstOrNull { it.sessionId == session.id }
+            if (tab != null && !named) {
+                named = true
+                TrackParser.linkSession(track.file, "claude", session.id, tab.url, "")
+                renameClaudeTab(project, tab.file, track.title)
+            }
+            when {
+                tab == null -> if (expired) finish("The session did not open. Paste '$command' in it; it is copied.")
+                tab.activity == TabActivity.WORKING ->
+                    finish("'${track.title}' is in the middle of a turn. Paste '$command' there when it ends; it is copied.")
+                trySendPromptsToClaudeTab(project, tab.file, firstMessages(track.title, null, command), keepDraft = true) ->
+                    finish("Sent '$command' to '${track.title}'. A draft in its message box keeps it from being sent.")
+                expired -> finish("The session did not load. Paste '$command' in it; it is copied.")
+            }
+        }
+        timer.start()
+        return opened
+    }
+
     fun findOpenTab(project: Project, track: AgentTrack, agentOverride: String? = null): OpenAgentTab? {
         val targetAgent = (agentOverride ?: track.owner).lowercase()
         val openTabs = listOpenAgentTabs(project)
+        // A tab can be closed and its session opened in another one, so the session comes before the tab.
+        if (targetAgent == "claude" && track.owner == "claude" && SessionCatalog.SESSION_ID.matches(track.session.id)) {
+            openTabs.firstOrNull { it.sessionId == track.session.id }?.let { return it }
+        }
 
         // 1. Exact saved Air LocalSessionId or URL match when agent matches
         if (track.session.agent.isBlank() || track.session.agent.equals(targetAgent, ignoreCase = true)) {
@@ -300,7 +424,7 @@ object TabNavigator {
             if (!runHandoffIfNew && track.session.airId.isNotBlank() &&
                 (track.session.agent.isBlank() || track.session.agent.equals(owner, ignoreCase = true))
             ) {
-                searchOlderAirSessions(project, track, onAsyncResult)
+                searchOlderAirSessions(project, track.session.airId, AgentInfo.labelFor(owner), track.title, onAsyncResult)
                 return "Loading older Agent Sessions to find the ${AgentInfo.labelFor(owner)} session for '${track.title}'..."
             }
         }
@@ -316,6 +440,13 @@ object TabNavigator {
                 runCatching { FileEditorManagerEx.getInstanceEx(project).updateFilePresentation(savedVf) }
                 return "Reopened ${AgentInfo.labelFor(owner)} tab '${track.title}'."
             }
+        }
+
+        // A track made from a session, or whose tab is gone, still has the session itself.
+        if (owner == "claude" && SessionCatalog.claudeTranscript(track.session.id) != null &&
+            openClaudeSession(project, track.session.id, track.title)
+        ) {
+            return "Reopened ${AgentInfo.labelFor(owner)} session '${track.title}'."
         }
 
         // 3. No existing tab for this owner -> copy resume command & open a new tab for that agent
@@ -563,9 +694,13 @@ object TabNavigator {
      * does not list. Requests one more page at a time until the track's `air_id` appears, then opens it.
      * Gives up when the list stops growing or after [AIR_SEARCH_MAX_MS].
      */
-    private fun searchOlderAirSessions(project: Project, track: AgentTrack, onResult: ((String) -> Unit)?) {
-        val localId = track.session.airId
-        val label = AgentInfo.labelFor(track.owner)
+    private fun searchOlderAirSessions(
+        project: Project,
+        localId: String,
+        label: String,
+        title: String,
+        onResult: ((String) -> Unit)?,
+    ) {
         val startedAt = System.currentTimeMillis()
         var sizeAtLastRequest = -1
         var stalledTicks = 0
@@ -583,14 +718,14 @@ object TabNavigator {
             val (panel, candidates) = runCatching {
                 listAirCatalogCandidates(project, sameWorkspaceOnly = false)
             }.getOrNull() ?: return@addActionListener finish(
-                "Could not reopen the $label session for '${track.title}': Agent Sessions is not available.",
+                "Could not reopen the $label session for '$title': Agent Sessions is not available.",
             )
             val match = candidates.firstOrNull { localIdOf(it.rowId) == localId }
             if (match != null) {
                 val opened = runCatching { openAirRow(project, panel, match.rowId) }.getOrDefault(false)
                 return@addActionListener finish(
-                    if (opened) "Reopened $label session '${track.title}'."
-                    else "Found the $label session for '${track.title}' but Air did not open it.",
+                    if (opened) "Reopened $label session '$title'."
+                    else "Found the $label session for '$title' but Air did not open it.",
                 )
             }
             val timedOut = System.currentTimeMillis() - startedAt > AIR_SEARCH_MAX_MS
@@ -604,7 +739,7 @@ object TabNavigator {
             LOG.info("AgentTracks: Air session $localId not found after loading ${candidates.size} sessions")
             ToolWindowManager.getInstance(project).getToolWindow("air.threads")?.activate(null, true)
             finish(
-                "Could not reopen the $label session for '${track.title}': Agent Sessions does not list it " +
+                "Could not reopen the $label session for '$title': Agent Sessions does not list it " +
                     "among ${candidates.size} sessions. Use Switch Agent to start a new one.",
             )
         }
@@ -985,12 +1120,14 @@ object TabNavigator {
         project: Project,
         vf: VirtualFile,
         messages: List<Pair<String, String>>,
+        keepDraft: Boolean = false,
     ): Boolean = messages.withIndex().all { (i, message) ->
         // A later message waits longer, so that it cannot overtake one whose own wait ran out.
         trySendPromptToClaudeTab(
             project,
             vf,
             message.first,
+            keepDraft = keepDraft,
             afterText = if (i == 0) "" else messages[i - 1].second,
             maxWaitSeconds = 20 * i,
         )
