@@ -76,6 +76,19 @@ class SessionCatalogTest {
         assertNull(codex(id, """"cwd":"C:\\work\\app","originator":"Codex Desktop"""", imported))
     }
 
+    @Test
+    fun `each open project lists its own codex sessions`() {
+        val rollouts = Files.createDirectories(tmp.resolve("sessions/2026/12/27"))
+        Files.writeString(
+            rollouts.resolve("rollout-2026-12-27T08-57-20-$id.jsonl"),
+            """{"type":"session_meta","payload":{"cwd":"C:\\work\\app","originator":"air-plugin:goland"}}""" + "\n",
+        )
+        fun listed(scope: String) = SessionCatalog.list(Path.of(scope), claudeHome = tmp, codexHome = tmp).map { it.id }
+        assertTrue(listed("C:/work/other").isEmpty())
+        assertEquals(listOf(id), listed("C:/work/app"))
+        assertTrue(listed("C:/work/other").isEmpty())
+    }
+
     private fun track(slug: String, owner: String = "claude", sessionId: String = "") =
         AgentTrack(slug, slug.replaceFirstChar { it.uppercase() }, owner, "active", "", TrackSession(owner, "", sessionId), emptyList(), "", Path.of("$slug.md"))
 

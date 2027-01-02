@@ -42,7 +42,10 @@ internal object SessionCatalog {
 
     private class Cached(val stamp: String, val session: AgentSession?)
 
-    private val cache = ConcurrentHashMap<Path, Cached>()
+    /** Every open project shares this cache, and a Codex session is null for all workspaces but its own. */
+    private data class Key(val file: Path, val scope: Path)
+
+    private val cache = ConcurrentHashMap<Key, Cached>()
 
     /** Reads files, so call it in the background. Newest first. */
     fun list(
@@ -59,7 +62,7 @@ internal object SessionCatalog {
                 dirs.filter { it.isDirectory() && it.name.lowercase().startsWith(prefix) }.toList()
             }.forEach { dir ->
                 Files.list(dir).use { files -> files.filter { it.extension == "jsonl" }.toList() }
-                    .forEach { file -> cached(file) { readClaude(file) }?.let(sessions::add) }
+                    .forEach { file -> cached(file, scope) { readClaude(file) }?.let(sessions::add) }
             }
         }
         val rollouts = codexHome.resolve("sessions")
@@ -67,7 +70,7 @@ internal object SessionCatalog {
             val names = codexNames(codexHome.resolve("session_index.jsonl"))
             Files.walk(rollouts).use { files ->
                 files.filter { it.name.startsWith("rollout-") && it.extension == "jsonl" }.toList()
-            }.forEach { file -> cached(file) { readCodex(file, scope) }?.let { sessions.add(it.copy(title = names[it.id] ?: it.title)) } }
+            }.forEach { file -> cached(file, scope) { readCodex(file, scope) }?.let { sessions.add(it.copy(title = names[it.id] ?: it.title)) } }
         }
         return sessions.sortedByDescending { it.updated }
     }
@@ -84,11 +87,12 @@ internal object SessionCatalog {
     private fun home(variable: String, folder: String): Path =
         System.getenv(variable)?.let(Paths::get) ?: Paths.get(System.getProperty("user.home"), folder)
 
-    private fun cached(file: Path, read: () -> AgentSession?): AgentSession? {
+    private fun cached(file: Path, scope: Path, read: () -> AgentSession?): AgentSession? {
+        val key = Key(file, scope)
         val stamp = runCatching { "${Files.getLastModifiedTime(file)}:${Files.size(file)}" }.getOrNull() ?: return null
-        cache[file]?.takeIf { it.stamp == stamp }?.let { return it.session }
-        val session = runCatching(read).getOrNull()
-        cache[file] = Cached(stamp, session)
+        cache[key]?.takeIf { it.stamp == stamp }?.let { return it.session }
+        val session = runCatching(read).getOrElse { return null }
+        cache[key] = Cached(stamp, session)
         return session
     }
 

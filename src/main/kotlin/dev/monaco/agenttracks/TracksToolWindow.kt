@@ -569,6 +569,7 @@ private class TracksPanel(private val project: Project) : JPanel(BorderLayout())
                     track,
                     runHandoffIfNew = true,
                     model = dialog.agent.model,
+                    onAsyncResult = { statusLabel.text = it },
                 )
                 refreshOpenIndicators()
                 return
@@ -610,6 +611,7 @@ private class TracksPanel(private val project: Project) : JPanel(BorderLayout())
                 runHandoffIfNew = true,
                 contextFile = contextFile,
                 model = dialog.agent.model,
+                onAsyncResult = { statusLabel.text = it },
             )
         } else {
             "Owner set to ${AgentInfo.labelFor(agentId)}."
@@ -632,6 +634,7 @@ private class TracksPanel(private val project: Project) : JPanel(BorderLayout())
                 runHandoffIfNew = true,
                 verb = "new",
                 model = dialog.selectedModel,
+                onAsyncResult = { statusLabel.text = it },
             )
             refreshOpenIndicators()
         } else {

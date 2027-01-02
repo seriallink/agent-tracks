@@ -48,6 +48,15 @@ data class OpenAgentTab(
 )
 
 object TabNavigator {
+    /**
+     * How long to wait for the page of a Claude Code tab. The first tab of a project also starts the Node.js
+     * backend of the Claude Code plugin, which can take over half a minute.
+     */
+    private const val CLAUDE_LOAD_MS = 180_000L
+
+    /** How long a new tab keeps the track's title while its page settles. */
+    private const val CLAUDE_SETTLE_MS = 20_000L
+
     private const val AIR_SEARCH_MAX_MS = 45_000L
     private const val AIR_SEARCH_STALLED_TICKS = 6
     private val LOG = Logger.getInstance(TabNavigator::class.java)
@@ -319,7 +328,7 @@ object TabNavigator {
         val opened = openSession(project, session, airLocalId, onResult)
         if (session.agent != "claude") return "$opened Paste '$command' there."
 
-        val deadline = System.currentTimeMillis() + 30_000L
+        val deadline = System.currentTimeMillis() + CLAUDE_LOAD_MS
         var named = false
         val timer = Timer(500, null)
         fun finish(message: String) {
@@ -469,7 +478,9 @@ object TabNavigator {
                 val beforeFiles = fem.openFiles.toSet()
                 if (openNewClaudeTab(project)) {
                     val promptToSend = if (runHandoffIfNew) richHandoffPrompt else null
-                    scheduleClaudeTabSync(project, track, beforeFiles, promptToSend, model)
+                    scheduleClaudeTabSync(project, track, beforeFiles, promptToSend, model) {
+                        onAsyncResult?.invoke("'${track.title}' did not load. Paste '$resumeCmd' there once it does.")
+                    }
                     if (promptToSend != null) {
                         "Opened Claude Code tab '${track.title}' and sending '$resumeCmd'."
                     } else {
@@ -1051,9 +1062,9 @@ object TabNavigator {
         }
     }
 
-    /** Retries for 30 seconds, then calls [onDone] with whether the page took the command. */
+    /** Retries until the page loads or [CLAUDE_LOAD_MS] pass, then calls [onDone] with whether the page took the command. */
     private fun sendWhenLoaded(project: Project, vf: VirtualFile, command: String, onDone: (Boolean) -> Unit) {
-        val deadline = System.currentTimeMillis() + 30_000L
+        val deadline = System.currentTimeMillis() + CLAUDE_LOAD_MS
         val timer = Timer(500, null)
         timer.addActionListener {
             if (project.isDisposed) {
@@ -1095,6 +1106,7 @@ object TabNavigator {
      * After invoking `ClaudeCode.NewTab`, captures the newly opened `ClaudeCodeVirtualFile`,
      * saves its `claude-code://` URL, keeps its display name set to `track.title` while the webview
      * initializes, and (when `initialPrompt` is set) injects and submits the prompt via JCEF once loaded.
+     * [onTimeout] runs when the page never loads, so the prompt was not sent.
      */
     private fun scheduleClaudeTabSync(
         project: Project,
@@ -1102,15 +1114,17 @@ object TabNavigator {
         beforeFiles: Set<VirtualFile>,
         initialPrompt: String? = null,
         model: AgentModel? = null,
+        onTimeout: () -> Unit,
     ) {
         var trackedVf: VirtualFile? = null
         var urlSaved = false
         var promptDispatched = initialPrompt.isNullOrBlank()
-        val startedAt = System.currentTimeMillis()
+        var deadline = System.currentTimeMillis() + if (promptDispatched) CLAUDE_SETTLE_MS else CLAUDE_LOAD_MS
         val timer = Timer(800, null)
         timer.addActionListener {
-            if (project.isDisposed || System.currentTimeMillis() - startedAt > 20_000L) {
+            if (project.isDisposed || System.currentTimeMillis() > deadline) {
                 timer.stop()
+                if (!project.isDisposed && !promptDispatched) onTimeout()
                 return@addActionListener
             }
             val openFiles = FileEditorManager.getInstance(project).openFiles
@@ -1131,6 +1145,7 @@ object TabNavigator {
             }
             if (!promptDispatched && !initialPrompt.isNullOrBlank()) {
                 promptDispatched = trySendPromptsToClaudeTab(project, vf, firstMessages(track.title, model?.id ?: AgentModels.claudeDefaultOverride(), initialPrompt))
+                if (promptDispatched) deadline = System.currentTimeMillis() + CLAUDE_SETTLE_MS
             }
         }
         timer.initialDelay = 400
